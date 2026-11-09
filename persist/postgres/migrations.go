@@ -760,4 +760,8 @@ ALTER TABLE accounts
 	ADD COLUMN friendly_description TEXT NOT NULL DEFAULT '' CHECK (OCTET_LENGTH(friendly_description) <= 1024);`)
 		return err
 	},
+	func(ctx context.Context, tx *txn, log *zap.Logger) error {
+		_, err := tx.Exec(ctx, `CREATE INDEX slabs_unrecoverable_idx ON slabs(digest) WHERE unrecoverable_reason IS NOT NULL`)
+		return err
+	},
 }
