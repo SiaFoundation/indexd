@@ -141,6 +141,7 @@ type (
 		ScheduleAccountForFunding(hostKey types.PublicKey, account proto.Account) error
 		UnpinnedSectors(hostKey types.PublicKey, limit int) ([]types.Hash256, error)
 		UpdateContractRevision(contract rhp.ContractRevision, usage proto.Usage) error
+		ClaimContractForPruning(contractID types.FileContractID, claimInterval time.Duration) (bool, error)
 		UpdateNextPrune(contractID types.FileContractID, nextPrune time.Time) error
 
 		UpdateStuckHosts(stuck []types.PublicKey) error

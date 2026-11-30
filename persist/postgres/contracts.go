@@ -506,6 +506,28 @@ ORDER BY c.size DESC`, sqlPublicKey(hk))
 	return fcids, nil
 }
 
+// ClaimContractForPruning claims a contract that is up for pruning by pushing
+// its next_prune claimInterval into the future. It reports whether the caller
+// claimed the contract; concurrent callers can't claim the same contract until
+// the claim expires.
+func (s *Store) ClaimContractForPruning(contractID types.FileContractID, claimInterval time.Duration) (bool, error) {
+	var claimed bool
+	if err := s.transaction(func(ctx context.Context, tx *txn) error {
+		res, err := tx.Exec(ctx, `
+UPDATE contracts
+SET next_prune = NOW() + make_interval(secs => $2)
+WHERE contract_id = $1 AND next_prune < NOW()`, sqlHash256(contractID), claimInterval.Seconds())
+		if err != nil {
+			return err
+		}
+		claimed = res.RowsAffected() == 1
+		return nil
+	}); err != nil {
+		return false, fmt.Errorf("failed to claim contract for pruning: %w", err)
+	}
+	return claimed, nil
+}
+
 // ContractElement returns the contract element for the given contract ID.
 func (s *Store) ContractElement(contractID types.FileContractID) (types.V2FileContractElement, error) {
 	var fce types.V2FileContractElement

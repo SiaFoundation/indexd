@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,21 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
 )
+
+// concurrentPruningStore wraps a testStore and blocks ContractsForPruning until
+// all expected callers have fetched their contracts, ensuring they all try to
+// claim the same contracts.
+type concurrentPruningStore struct {
+	testStore
+	barrier sync.WaitGroup
+}
+
+func (s *concurrentPruningStore) ContractsForPruning(hk types.PublicKey) ([]types.FileContractID, error) {
+	fcids, err := s.testStore.ContractsForPruning(hk)
+	s.barrier.Done()
+	s.barrier.Wait()
+	return fcids, err
+}
 
 func TestPerformContractPruningOnHost(t *testing.T) {
 	store := newTestStore(t)
@@ -182,11 +198,20 @@ func TestPerformContractPruningOnHost(t *testing.T) {
 		t.Fatalf("expected index 2, got %v", call.indices)
 	}
 
-	// prune contracts on h2
-	err = cm.PerformContractPruningOnHost(context.Background(), h2, zap.NewNop())
-	if err != nil {
-		t.Fatalf("failed to perform contract pruning: %v", err)
+	// prune contracts on h2 with two concurrent callers that both fetch the
+	// same contracts before either claims them
+	concurrentStore := &concurrentPruningStore{testStore: store}
+	concurrentStore.barrier.Add(2)
+	concurrentCM := contracts.NewTestContractManager(types.PublicKey{}, nil, nil, cmMock, concurrentStore, mock, nil, rev, contracts.NewContractLocker(), hmMock, nil, nil)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			if err := concurrentCM.PerformContractPruningOnHost(context.Background(), h2, zap.NewNop()); err != nil {
+				t.Errorf("failed to perform contract pruning: %v", err)
+			}
+		})
 	}
+	wg.Wait()
 
 	// assert rpc calls
 	if len(h2Mock.sectorRootsCalls) != 1 {
