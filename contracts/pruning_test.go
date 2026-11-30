@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,10 +21,26 @@ import (
 
 // concurrentPruningStore wraps a testStore and blocks ContractsForPruning until
 // all expected callers have fetched their contracts, ensuring they all try to
-// claim the same contracts.
+// claim the same contracts. It counts successful and rejected claims, failed
+// claims count as neither.
 type concurrentPruningStore struct {
 	testStore
 	barrier sync.WaitGroup
+
+	claimed  atomic.Int32
+	rejected atomic.Int32
+}
+
+func (s *concurrentPruningStore) ClaimContractForPruning(contractID types.FileContractID, nextPrune time.Time) (bool, error) {
+	claimed, err := s.testStore.ClaimContractForPruning(contractID, nextPrune)
+	if err != nil {
+		return false, err
+	} else if claimed {
+		s.claimed.Add(1)
+	} else {
+		s.rejected.Add(1)
+	}
+	return claimed, nil
 }
 
 func (s *concurrentPruningStore) ContractsForPruning(hk types.PublicKey) ([]types.FileContractID, error) {
@@ -212,6 +229,11 @@ func TestPerformContractPruningOnHost(t *testing.T) {
 		})
 	}
 	wg.Wait()
+
+	// assert one caller claimed the contract and the other was rejected
+	if claimed, rejected := concurrentStore.claimed.Load(), concurrentStore.rejected.Load(); claimed != 1 || rejected != 1 {
+		t.Fatalf("expected 1 claimed and 1 rejected, got %d claimed and %d rejected", claimed, rejected)
+	}
 
 	// assert rpc calls
 	if len(h2Mock.sectorRootsCalls) != 1 {

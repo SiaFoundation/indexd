@@ -124,6 +124,7 @@ type (
 		ContractsForFunding(hk types.PublicKey, limit int) ([]types.FileContractID, error)
 		ContractsForPinning(hk types.PublicKey, maxContractSize uint64) ([]types.FileContractID, error)
 		ContractsForPruning(hk types.PublicKey) ([]types.FileContractID, error)
+		ClaimContractForPruning(contractID types.FileContractID, nextPrune time.Time) (bool, error)
 
 		MaintenanceSettings() (MaintenanceSettings, error)
 		UpdateMaintenanceSettings(ms MaintenanceSettings) error
@@ -141,7 +142,6 @@ type (
 		ScheduleAccountForFunding(hostKey types.PublicKey, account proto.Account) error
 		UnpinnedSectors(hostKey types.PublicKey, limit int) ([]types.Hash256, error)
 		UpdateContractRevision(contract rhp.ContractRevision, usage proto.Usage) error
-		ClaimContractForPruning(contractID types.FileContractID, claimInterval time.Duration) (bool, error)
 		UpdateNextPrune(contractID types.FileContractID, nextPrune time.Time) error
 
 		UpdateStuckHosts(stuck []types.PublicKey) error

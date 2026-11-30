@@ -1545,29 +1545,29 @@ func TestClaimContractForPruning(t *testing.T) {
 	}
 
 	// assert the contract can be claimed
-	if claimed, err := store.ClaimContractForPruning(fcid, time.Hour); err != nil {
+	oneHourFromNow := time.Now().Add(time.Hour).Round(time.Microsecond)
+	if claimed, err := store.ClaimContractForPruning(fcid, oneHourFromNow); err != nil {
 		t.Fatal(err)
 	} else if !claimed {
 		t.Fatal("expected contract to be claimed")
 	}
 
 	// assert next_prune was pushed into the future
-	oneHourFromNow := time.Now().Add(time.Hour)
 	if contract, err := store.Contract(fcid); err != nil {
 		t.Fatal(err)
-	} else if !(oneHourFromNow.Add(-time.Minute).Before(contract.NextPrune) && oneHourFromNow.Add(time.Minute).After(contract.NextPrune)) {
-		t.Fatalf("expected next prune to be ~1h from now, got %v", contract.NextPrune)
+	} else if !contract.NextPrune.Equal(oneHourFromNow) {
+		t.Fatalf("expected next prune to be %v, got %v", oneHourFromNow, contract.NextPrune)
 	}
 
 	// assert the contract can't be claimed again
-	if claimed, err := store.ClaimContractForPruning(fcid, time.Hour); err != nil {
+	if claimed, err := store.ClaimContractForPruning(fcid, oneHourFromNow); err != nil {
 		t.Fatal(err)
 	} else if claimed {
 		t.Fatal("expected contract to not be claimed")
 	}
 
 	// assert unknown contracts can't be claimed
-	if claimed, err := store.ClaimContractForPruning(types.FileContractID{1}, time.Hour); err != nil {
+	if claimed, err := store.ClaimContractForPruning(types.FileContractID{1}, oneHourFromNow); err != nil {
 		t.Fatal(err)
 	} else if claimed {
 		t.Fatal("expected unknown contract to not be claimed")
