@@ -2,7 +2,6 @@ package contracts
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -83,11 +82,18 @@ loop:
 		default:
 		}
 
+		// claim must outlast pruneTimeout, it doubles as the failure retry
+		claimed, err := cm.store.ClaimContractForPruning(contract, cm.pruneIntervalFailure)
+		if err != nil {
+			hostLog.Debug("failed to claim contract for pruning", zap.Stringer("contractID", contract), zap.Error(err))
+			continue
+		} else if !claimed {
+			continue
+		}
+
 		n, err := cm.pruneContract(ctx, contract)
 		if err != nil {
-			if updateErr := cm.store.UpdateNextPrune(contract, time.Now().Add(cm.pruneIntervalFailure)); updateErr != nil {
-				err = errors.Join(err, fmt.Errorf("failed to update contract: %w", updateErr))
-			}
+			// the claim already scheduled the retry
 			hostLog.Debug("failed to prune contract", zap.Error(err))
 			continue
 		} else if n > 0 {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +18,37 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
 )
+
+// concurrentPruningStore wraps a testStore and blocks ContractsForPruning until
+// all expected callers have fetched their contracts, ensuring they all try to
+// claim the same contracts. It counts successful and rejected claims, failed
+// claims count as neither.
+type concurrentPruningStore struct {
+	testStore
+	barrier sync.WaitGroup
+
+	claimed  atomic.Int32
+	rejected atomic.Int32
+}
+
+func (s *concurrentPruningStore) ClaimContractForPruning(contractID types.FileContractID, claimDuration time.Duration) (bool, error) {
+	claimed, err := s.testStore.ClaimContractForPruning(contractID, claimDuration)
+	if err != nil {
+		return false, err
+	} else if claimed {
+		s.claimed.Add(1)
+	} else {
+		s.rejected.Add(1)
+	}
+	return claimed, nil
+}
+
+func (s *concurrentPruningStore) ContractsForPruning(hk types.PublicKey) ([]types.FileContractID, error) {
+	fcids, err := s.testStore.ContractsForPruning(hk)
+	s.barrier.Done()
+	s.barrier.Wait()
+	return fcids, err
+}
 
 func TestPerformContractPruningOnHost(t *testing.T) {
 	store := newTestStore(t)
@@ -182,10 +215,24 @@ func TestPerformContractPruningOnHost(t *testing.T) {
 		t.Fatalf("expected index 2, got %v", call.indices)
 	}
 
-	// prune contracts on h2
-	err = cm.PerformContractPruningOnHost(context.Background(), h2, zap.NewNop())
-	if err != nil {
-		t.Fatalf("failed to perform contract pruning: %v", err)
+	// prune contracts on h2 with two concurrent callers that both fetch the
+	// same contracts before either claims them
+	concurrentStore := &concurrentPruningStore{testStore: store}
+	concurrentStore.barrier.Add(2)
+	concurrentCM := contracts.NewTestContractManager(types.PublicKey{}, nil, nil, cmMock, concurrentStore, mock, nil, rev, contracts.NewContractLocker(), hmMock, nil, nil)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			if err := concurrentCM.PerformContractPruningOnHost(context.Background(), h2, zap.NewNop()); err != nil {
+				t.Errorf("failed to perform contract pruning: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+
+	// assert one caller claimed the contract and the other was rejected
+	if claimed, rejected := concurrentStore.claimed.Load(), concurrentStore.rejected.Load(); claimed != 1 || rejected != 1 {
+		t.Fatalf("expected 1 claimed and 1 rejected, got %d claimed and %d rejected", claimed, rejected)
 	}
 
 	// assert rpc calls

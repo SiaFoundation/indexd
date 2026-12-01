@@ -1534,6 +1534,45 @@ func TestUpdateNextPruned(t *testing.T) {
 	}
 }
 
+func TestClaimContractForPruning(t *testing.T) {
+	store := initPostgres(t, zaptest.NewLogger(t).Named("postgres"))
+
+	// add a host with one contract that is up for pruning
+	hk := store.addTestHost(t)
+	fcid := store.addTestContract(t, hk)
+	if err := store.UpdateNextPrune(fcid, time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	// assert the contract can be claimed
+	if claimed, err := store.ClaimContractForPruning(fcid, time.Hour); err != nil {
+		t.Fatal(err)
+	} else if !claimed {
+		t.Fatal("expected contract to be claimed")
+	}
+
+	// assert next_prune was pushed ~1h into the future
+	if contract, err := store.Contract(fcid); err != nil {
+		t.Fatal(err)
+	} else if d := time.Until(contract.NextPrune); d < 59*time.Minute || d > time.Hour {
+		t.Fatalf("expected next prune to be ~1h in the future, got %v", d)
+	}
+
+	// assert the contract can't be claimed again
+	if claimed, err := store.ClaimContractForPruning(fcid, time.Hour); err != nil {
+		t.Fatal(err)
+	} else if claimed {
+		t.Fatal("expected contract to not be claimed")
+	}
+
+	// assert unknown contracts can't be claimed
+	if claimed, err := store.ClaimContractForPruning(types.FileContractID{1}, time.Hour); err != nil {
+		t.Fatal(err)
+	} else if claimed {
+		t.Fatal("expected unknown contract to not be claimed")
+	}
+}
+
 func TestMarkUnrenewableContractsBad(t *testing.T) {
 	store := initPostgres(t, zaptest.NewLogger(t).Named("postgres"))
 
