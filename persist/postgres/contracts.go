@@ -506,17 +506,16 @@ ORDER BY c.size DESC`, sqlPublicKey(hk))
 	return fcids, nil
 }
 
-// ClaimContractForPruning claims a contract that is up for pruning by setting
-// its next prune time to the given time. It reports whether the caller claimed
-// the contract; concurrent callers can't claim the same contract until the
-// claim expires.
-func (s *Store) ClaimContractForPruning(contractID types.FileContractID, nextPrune time.Time) (bool, error) {
+// ClaimContractForPruning claims a contract that is up for pruning by pushing
+// its next prune time claimDuration into the future. It reports whether the
+// contract was claimed.
+func (s *Store) ClaimContractForPruning(contractID types.FileContractID, claimDuration time.Duration) (bool, error) {
 	var claimed bool
 	if err := s.transaction(func(ctx context.Context, tx *txn) error {
 		res, err := tx.Exec(ctx, `
 UPDATE contracts
-SET next_prune = $2
-WHERE contract_id = $1 AND next_prune < NOW()`, sqlHash256(contractID), nextPrune)
+SET next_prune = NOW() + make_interval(secs => $2)
+WHERE contract_id = $1 AND next_prune < NOW()`, sqlHash256(contractID), claimDuration.Seconds())
 		if err != nil {
 			return err
 		}

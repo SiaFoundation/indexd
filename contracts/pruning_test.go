@@ -31,8 +31,8 @@ type concurrentPruningStore struct {
 	rejected atomic.Int32
 }
 
-func (s *concurrentPruningStore) ClaimContractForPruning(contractID types.FileContractID, nextPrune time.Time) (bool, error) {
-	claimed, err := s.testStore.ClaimContractForPruning(contractID, nextPrune)
+func (s *concurrentPruningStore) ClaimContractForPruning(contractID types.FileContractID, claimDuration time.Duration) (bool, error) {
+	claimed, err := s.testStore.ClaimContractForPruning(contractID, claimDuration)
 	if err != nil {
 		return false, err
 	} else if claimed {

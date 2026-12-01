@@ -83,7 +83,7 @@ loop:
 		}
 
 		// claim must outlast pruneTimeout, it doubles as the failure retry
-		claimed, err := cm.store.ClaimContractForPruning(contract, time.Now().Add(cm.pruneIntervalFailure))
+		claimed, err := cm.store.ClaimContractForPruning(contract, cm.pruneIntervalFailure)
 		if err != nil {
 			hostLog.Debug("failed to claim contract for pruning", zap.Stringer("contractID", contract), zap.Error(err))
 			continue

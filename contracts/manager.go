@@ -124,7 +124,7 @@ type (
 		ContractsForFunding(hk types.PublicKey, limit int) ([]types.FileContractID, error)
 		ContractsForPinning(hk types.PublicKey, maxContractSize uint64) ([]types.FileContractID, error)
 		ContractsForPruning(hk types.PublicKey) ([]types.FileContractID, error)
-		ClaimContractForPruning(contractID types.FileContractID, nextPrune time.Time) (bool, error)
+		ClaimContractForPruning(contractID types.FileContractID, claimDuration time.Duration) (bool, error)
 
 		MaintenanceSettings() (MaintenanceSettings, error)
 		UpdateMaintenanceSettings(ms MaintenanceSettings) error
