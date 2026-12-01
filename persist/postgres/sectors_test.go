@@ -2005,14 +2005,17 @@ func TestPinSectors(t *testing.T) {
 		t.Fatal("PinSectors should not overwrite a migrated sector's host")
 	}
 
-	// pin a root that no longer exists and a copy of a pinned root
+	// pin a root that no longer exists and a copy of a pinned root, only the
+	// missing root is trashed
 	missing := types.Hash256{5}
 	if err := store.PinSectors(contractID1, []types.Hash256{missing, missing, {3}}); err != nil {
 		t.Fatal(err)
 	} else if trash, err := store.ContractSectorTrash(contractID1, 100); err != nil {
 		t.Fatal(err)
-	} else if len(trash) != 3 || trash[types.Hash256{1}] == 0 || trash[missing] == 0 || trash[types.Hash256{3}] == 0 {
-		t.Fatalf("expected the migrated, missing and duplicate roots in the trash, got %v", trash)
+	} else if _, ok := trash[types.Hash256{1}]; len(trash) != 2 || !ok {
+		t.Fatalf("expected the migrated and missing roots in the trash, got %v", trash)
+	} else if _, ok := trash[missing]; !ok {
+		t.Fatalf("expected the migrated and missing roots in the trash, got %v", trash)
 	}
 }
 

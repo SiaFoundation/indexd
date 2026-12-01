@@ -881,15 +881,22 @@ func (tx *updateTx) UpdateContractRenewedTo(contractID types.FileContractID, ren
 	return nil
 }
 
-// ContractSectorTrash returns up to limit of the contract's trashed roots and
-// their trash IDs.
+// ContractSectorTrash returns up to limit of the contract's trashed roots.
+// Roots that are unpinned on the contract's host are skipped, they can't be
+// pruned and stay trashed until they are pinned again. The roots map to their
+// trash IDs.
 func (s *Store) ContractSectorTrash(contractID types.FileContractID, limit int) (map[types.Hash256]int64, error) {
 	var trash map[types.Hash256]int64
 	err := s.transaction(func(ctx context.Context, tx *txn) error {
-		// no ORDER BY, which roots hit the limit doesn't matter
+		// no ORDER BY, every returned root leaves the trash after a full
+		// pass so the selection always advances
 		rows, err := tx.Query(ctx, `SELECT t.sector_root, t.id FROM sector_trash t
 			JOIN contract_sectors_map csm ON csm.id = t.contract_sectors_map_id
-			WHERE csm.contract_id = $1
+			JOIN contracts c ON c.contract_id = csm.contract_id
+			WHERE csm.contract_id = $1 AND NOT EXISTS (
+				SELECT 1 FROM sectors s
+				WHERE s.sector_root = t.sector_root AND s.contract_sectors_map_id IS NULL AND s.host_id = c.host_id
+			)
 			LIMIT $2`, sqlHash256(contractID), limit)
 		if err != nil {
 			return err

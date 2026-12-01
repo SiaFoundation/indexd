@@ -800,31 +800,36 @@ func TestClassifyContractRoots(t *testing.T) {
 	}
 
 	// assert deleting the slab only trashed its sectors on their contracts
-	if trash := trashFor(fcid1); len(trash) != 1 || trash[roots[1]] == 0 {
+	if trash := trashFor(fcid1); len(trash) != 1 {
 		t.Fatalf("unexpected trash on contract 1: %v", trash)
-	} else if trash := trashFor(fcid2); len(trash) != 1 || trash[roots[3]] == 0 {
+	} else if _, ok := trash[roots[1]]; !ok {
+		t.Fatalf("unexpected trash on contract 1: %v", trash)
+	} else if trash := trashFor(fcid2); len(trash) != 1 {
+		t.Fatalf("unexpected trash on contract 2: %v", trash)
+	} else if _, ok := trash[roots[3]]; !ok {
 		t.Fatalf("unexpected trash on contract 2: %v", trash)
 	}
 	assertTrashed(2)
 
-	// unpinning a sector again refreshes its trash ID, so clearing the old ID
-	// keeps the entry
+	// unpinning a sector twice keeps a single trash entry
 	if err := store.MarkSectorsLost(hk1, roots[:1]); err != nil {
 		t.Fatal(err)
-	}
-	oldID := trashFor(fcid1)[roots[0]]
-	if oldID == 0 {
-		t.Fatal("expected sector to be trashed")
 	} else if err := store.PinSectors(fcid1, roots[:1]); err != nil {
 		t.Fatal(err)
 	} else if err := store.MarkSectorsLost(hk1, roots[:1]); err != nil {
 		t.Fatal(err)
-	} else if err := store.ClearSectorTrash([]int64{oldID}); err != nil {
-		t.Fatal(err)
-	} else if id := trashFor(fcid1)[roots[0]]; id == 0 || id == oldID {
-		t.Fatalf("expected a new trash ID, got %v", id)
+	} else if trash := trashFor(fcid1); len(trash) != 2 {
+		t.Fatalf("expected 2 trashed sectors on contract 1, got %v", trash)
 	}
 	assertTrashed(3)
+
+	// clearing a root removes its trash entry
+	if err := store.ClearSectorTrash([]int64{trashFor(fcid1)[roots[0]]}); err != nil {
+		t.Fatal(err)
+	} else if trash := trashFor(fcid1); len(trash) != 1 {
+		t.Fatalf("expected 1 trashed sector on contract 1, got %v", trash)
+	}
+	assertTrashed(2)
 
 	// renew the contract and assert the trash moved to the renewed contract
 	renewedTo := types.FileContractID{4}
@@ -832,8 +837,8 @@ func TestClassifyContractRoots(t *testing.T) {
 		t.Fatal(err)
 	} else if trash := trashFor(fcid1); len(trash) != 0 {
 		t.Fatalf("expected no trash on the original contract, got %v", trash)
-	} else if trash := trashFor(renewedTo); len(trash) != 2 {
-		t.Fatalf("expected 2 trashed sectors on the renewed contract, got %v", trash)
+	} else if trash := trashFor(renewedTo); len(trash) != 1 {
+		t.Fatalf("expected 1 trashed sector on the renewed contract, got %v", trash)
 	}
 
 	// delete the renewed contract and assert its trash is deleted with it

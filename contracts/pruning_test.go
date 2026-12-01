@@ -402,7 +402,7 @@ func TestPruneContractBatchBoundary(t *testing.T) {
 		t.Fatalf("expected remaining roots %v, got %v", expected, hMock.sectorRoots[fcid])
 	} else if trash, err := store.ContractSectorTrash(fcid, 100); err != nil {
 		t.Fatal(err)
-	} else if len(trash) != 1 || trash[r4] == 0 {
+	} else if _, ok := trash[r4]; len(trash) != 1 || !ok {
 		t.Fatalf("expected only r4 in the trash, got %v", trash)
 	}
 

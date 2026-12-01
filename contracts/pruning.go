@@ -35,8 +35,6 @@ type pruneState struct {
 	trash map[types.Hash256]int64
 	// backfill makes every root a candidate, not just the trashed ones.
 	backfill bool
-	// kept holds pinned trashed roots that already kept one copy.
-	kept map[types.Hash256]struct{}
 }
 
 func (cm *ContractManager) performContractPruning(ctx context.Context, log *zap.Logger) error {
@@ -146,10 +144,7 @@ func (cm *ContractManager) pruneContract(ctx context.Context, contractID types.F
 		return 0, false, fmt.Errorf("failed to fetch prune backfill progress: %w", err)
 	}
 
-	state := &pruneState{
-		backfill: backfillEnd > 0,
-		kept:     make(map[types.Hash256]struct{}),
-	}
+	state := &pruneState{backfill: backfillEnd > 0}
 	start := uint64(math.MaxUint64)
 	var more bool
 	if state.backfill {
@@ -172,7 +167,7 @@ func (cm *ContractManager) pruneContract(ctx context.Context, contractID types.F
 	}
 
 	// walk backwards, FreeSectors fills holes from the tail with roots that
-	// were checked already or got a fresh trash ID
+	// were checked already
 	var pruned int
 	for end := start; end > 0; {
 		n, next, err := cm.pruneContractBatch(ctx, contractID, end, state)
@@ -265,8 +260,6 @@ func (cm *ContractManager) pruneContractBatch(ctx context.Context, contractID ty
 		}
 		for _, root := range prunableRoots {
 			prunable[root] = struct{}{}
-			// the kept copy was unpinned, a later copy isn't a duplicate
-			delete(state.kept, root)
 		}
 		// unpinned roots stay trashed until they are pinned again
 		for _, root := range unpinnedRoots {
@@ -285,17 +278,6 @@ func (cm *ContractManager) pruneContractBatch(ctx context.Context, contractID ty
 	for i, root := range roots {
 		if _, ok := prunable[root]; ok {
 			indices = append(indices, offset+uint64(i))
-			continue
-		}
-
-		// a pinned root that is also trashed was appended again after a failed
-		// pin, free every copy but one
-		if _, trashed := state.trash[root]; !trashed {
-			continue
-		} else if _, ok := state.kept[root]; ok {
-			indices = append(indices, offset+uint64(i))
-		} else {
-			state.kept[root] = struct{}{}
 		}
 	}
 	if len(indices) == 0 {

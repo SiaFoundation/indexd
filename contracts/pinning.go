@@ -136,16 +136,6 @@ func (cm *ContractManager) pinSectors(ctx context.Context, hostKey types.PublicK
 
 			var res rhp.RPCAppendSectorsResult
 			var attempted int
-			var pinned bool
-			defer func() {
-				// the host may have appended the sectors even if pinning
-				// failed, trash them so pruning checks them
-				if pinned {
-					return
-				} else if err := cm.store.AddSectorTrash(contractID, res.Sectors); err != nil {
-					log.Error("failed to trash unpinned sectors", zap.Int("sectors", len(res.Sectors)), zap.Error(err))
-				}
-			}()
 			err = cm.rev.WithRevision(ctx, lc, func(contract rhp.ContractRevision) (_ rhp.ContractRevision, _ proto.Usage, err error) {
 				if contract.Revision.Filesize >= maxSize {
 					return rhp.ContractRevision{}, proto.Usage{}, fmt.Errorf("contract is too large, %d > %d: %w", contract.Revision.Filesize, maxSize, ErrContractMaxSize)
@@ -196,6 +186,12 @@ func (cm *ContractManager) pinSectors(ctx context.Context, hostKey types.PublicK
 				if uint64(len(attemptedSectors)) > maxAppendSectors {
 					attemptedSectors = attemptedSectors[:maxAppendSectors]
 				}
+				// trash the roots before appending them, the host may append
+				// them even if the RPC fails or we crash before pinning them.
+				// PinSectors clears the roots it pins.
+				if err := cm.store.AddSectorTrash(contractID, attemptedSectors); err != nil {
+					return rhp.ContractRevision{}, proto.Usage{}, fmt.Errorf("failed to trash sectors before appending: %w", err)
+				}
 				res, err = cm.client.AppendSectors(ctx, cm.signer, cm.chain, contract, attemptedSectors)
 				if err != nil {
 					return rhp.ContractRevision{}, proto.Usage{}, fmt.Errorf("failed to append sectors: %w", err)
@@ -238,7 +234,6 @@ func (cm *ContractManager) pinSectors(ctx context.Context, hostKey types.PublicK
 				}
 				return fmt.Errorf("failed to pin sectors: %w", err)
 			}
-			pinned = true
 
 			sectors = sectors[attempted:] // pin the remaining sectors
 			log.Debug("pinned sectors", zap.Int("pinned", len(res.Sectors)), zap.Int("attempted", attempted))
