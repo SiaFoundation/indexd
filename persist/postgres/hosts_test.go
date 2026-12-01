@@ -3032,6 +3032,14 @@ func BenchmarkHostsForPruning(b *testing.B) {
 			}
 		}
 
+		// trash a sector on half the contracts and leave a pending backfill
+		// on some, otherwise no contract needs pruning
+		if _, err := tx.Exec(ctx, `INSERT INTO sector_trash (contract_sectors_map_id, sector_root) SELECT id, $1 FROM contract_sectors_map WHERE random() < 0.5`, sqlHash256(types.Hash256{1})); err != nil {
+			return err
+		} else if _, err := tx.Exec(ctx, `UPDATE contract_sectors_map SET prune_backfill_end = 1 WHERE random() < 0.05`); err != nil {
+			return err
+		}
+
 		return nil
 	}); err != nil {
 		b.Fatal(err)
@@ -3040,7 +3048,9 @@ func BenchmarkHostsForPruning(b *testing.B) {
 	// analyze tables to ensure query planner has up-to-date statistics
 	_, vErr1 := store.pool.Exec(b.Context(), `VACUUM (ANALYZE) hosts;`)
 	_, vErr2 := store.pool.Exec(b.Context(), `VACUUM (ANALYZE) contracts;`)
-	if err := errors.Join(vErr1, vErr2); err != nil {
+	_, vErr3 := store.pool.Exec(b.Context(), `VACUUM (ANALYZE) contract_sectors_map;`)
+	_, vErr4 := store.pool.Exec(b.Context(), `VACUUM (ANALYZE) sector_trash;`)
+	if err := errors.Join(vErr1, vErr2, vErr3, vErr4); err != nil {
 		b.Fatal(err)
 	}
 
