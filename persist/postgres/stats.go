@@ -22,6 +22,7 @@ const (
 	statPinnedSectors      = "num_pinned_sectors"
 	statUnpinnableSectors  = "num_unpinnable_sectors"
 	statUnpinnedSectors    = "num_unpinned_sectors"
+	statTrashedSectors     = "num_trashed_sectors"
 	statSectorsChecked     = "num_sectors_checked"
 	statSectorsLost        = "num_sectors_lost"
 	statSectorsCheckFailed = "num_sectors_check_failed"
@@ -143,7 +144,7 @@ func incrementHostsUnpinnedSectors(ctx context.Context, tx *txn, deltas []unpinn
 func initStats(ctx context.Context, tx *txn) error {
 	_, err := tx.Exec(ctx, `INSERT INTO stats (stat_name) SELECT unnest($1::text[]) ON CONFLICT (stat_name) DO NOTHING`,
 		[]string{
-			statSlabs, statMigratedSectors, statPinnedSectors, statUnpinnableSectors, statUnpinnedSectors,
+			statSlabs, statMigratedSectors, statPinnedSectors, statUnpinnableSectors, statUnpinnedSectors, statTrashedSectors,
 			statSectorsChecked, statSectorsLost, statSectorsCheckFailed,
 			statAccountsRegistered,
 			statScans, statScansFailed,
@@ -210,8 +211,8 @@ func (s *Store) ObjectStats() (slabs.ObjectStats, error) {
 func (s *Store) SectorStats() (slabs.SectorsStats, error) {
 	var stats slabs.SectorsStats
 	err := s.transaction(func(ctx context.Context, tx *txn) error {
-		return tx.QueryRow(ctx, sqlStatSelect(statSlabs, statMigratedSectors, statPinnedSectors, statUnpinnableSectors, statUnpinnedSectors, statSectorsLost, statSectorsChecked, statSectorsCheckFailed, statUnrecoverableSlabs, statStuckSlabs)).
-			Scan(&stats.Slabs, &stats.Migrated, &stats.Pinned, &stats.Unpinnable, &stats.Unpinned, &stats.Lost, &stats.Checked, &stats.CheckFailed,
+		return tx.QueryRow(ctx, sqlStatSelect(statSlabs, statMigratedSectors, statPinnedSectors, statUnpinnableSectors, statUnpinnedSectors, statTrashedSectors, statSectorsLost, statSectorsChecked, statSectorsCheckFailed, statUnrecoverableSlabs, statStuckSlabs)).
+			Scan(&stats.Slabs, &stats.Migrated, &stats.Pinned, &stats.Unpinnable, &stats.Unpinned, &stats.Trashed, &stats.Lost, &stats.Checked, &stats.CheckFailed,
 				&stats.UnrecoverableSlabs, &stats.StuckSlabs)
 	})
 	return stats, err

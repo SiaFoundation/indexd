@@ -2004,6 +2004,16 @@ func TestPinSectors(t *testing.T) {
 	} else if sectorHostID != hk2ID {
 		t.Fatal("PinSectors should not overwrite a migrated sector's host")
 	}
+
+	// pin a root that no longer exists and a copy of a pinned root
+	missing := types.Hash256{5}
+	if err := store.PinSectors(contractID1, []types.Hash256{missing, missing, {3}}); err != nil {
+		t.Fatal(err)
+	} else if trash, err := store.ContractSectorTrash(contractID1, 100); err != nil {
+		t.Fatal(err)
+	} else if len(trash) != 3 || trash[types.Hash256{1}] == 0 || trash[missing] == 0 || trash[types.Hash256{3}] == 0 {
+		t.Fatalf("expected the migrated, missing and duplicate roots in the trash, got %v", trash)
+	}
 }
 
 // collectUnhealthySlabs walks the cursor to the end and returns every unhealthy

@@ -949,12 +949,29 @@ func (s *Store) PinSectors(contractID types.FileContractID, roots []types.Hash25
 		sectorIDs, _, unpinned, unpinnable, err := scanSectorIDs(rows)
 		if err != nil {
 			return fmt.Errorf("failed to scan sectors: %w", err)
-		} else if len(sectorIDs) == 0 {
-			return nil
 		}
 
-		if _, err := tx.Exec(ctx, `UPDATE sectors SET host_id = $1, contract_sectors_map_id = $2, consecutive_failed_checks = CASE WHEN host_id IS NULL THEN 0 ELSE consecutive_failed_checks END WHERE id = ANY($3)`, hostID, contractMapID, sectorIDs); err != nil {
-			return fmt.Errorf("failed to pin sectors: %w", err)
+		if len(sectorIDs) > 0 {
+			if _, err := tx.Exec(ctx, `UPDATE sectors SET host_id = $1, contract_sectors_map_id = $2, consecutive_failed_checks = CASE WHEN host_id IS NULL THEN 0 ELSE consecutive_failed_checks END WHERE id = ANY($3)`, hostID, contractMapID, sectorIDs); err != nil {
+				return fmt.Errorf("failed to pin sectors: %w", err)
+			}
+
+			// refresh the trash ID of re-appended roots so a running pruning
+			// pass can't clear the entry without seeing the new copy
+			if _, err := tx.Exec(ctx, `UPDATE sector_trash SET id = nextval(pg_get_serial_sequence('sector_trash', 'id'))
+				WHERE contract_sectors_map_id = $1 AND sector_root = ANY($2)`, contractMapID, sqlRoots); err != nil {
+				return fmt.Errorf("failed to refresh trashed sectors: %w", err)
+			}
+		}
+		if len(sectorIDs) < len(roots) {
+			// trash appended roots that weren't just pinned, they are either
+			// extra copies or their slab was deleted or migrated
+			if _, err := tx.Exec(ctx, `INSERT INTO sector_trash (contract_sectors_map_id, sector_root)
+				SELECT DISTINCT $1::integer, root FROM unnest($2::bytea[]) AS root
+				WHERE NOT EXISTS (SELECT 1 FROM sectors WHERE sector_root = root AND id = ANY($3))
+				ON CONFLICT (contract_sectors_map_id, sector_root) DO UPDATE SET id = EXCLUDED.id`, contractMapID, sqlRoots, sectorIDs); err != nil {
+				return fmt.Errorf("failed to trash unpinned appended sectors: %w", err)
+			}
 		}
 
 		newlyPinned := unpinned + unpinnable

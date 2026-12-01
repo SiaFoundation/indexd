@@ -753,4 +753,76 @@ FOR EACH STATEMENT EXECUTE FUNCTION space_objects_maintain_totals();`)
 		_, err := tx.Exec(ctx, `ALTER TABLE space_objects DROP COLUMN account_key`)
 		return err
 	},
+	func(ctx context.Context, tx *txn, log *zap.Logger) error {
+		_, err := tx.Exec(ctx, `
+-- backfill every root on existing maps once, the constant default avoids
+-- rewriting the table
+ALTER TABLE contract_sectors_map ADD COLUMN prune_backfill_end BIGINT NOT NULL DEFAULT 9223372036854775807; -- max BIGINT
+ALTER TABLE contract_sectors_map ALTER COLUMN prune_backfill_end SET DEFAULT 0;
+
+CREATE TABLE sector_trash (
+    id BIGSERIAL PRIMARY KEY,
+    contract_sectors_map_id INTEGER NOT NULL REFERENCES contract_sectors_map(id) ON DELETE CASCADE,
+    sector_root BYTEA NOT NULL,
+    UNIQUE (contract_sectors_map_id, sector_root)
+);
+
+-- trash sectors when they are unpinned or deleted, refreshing the ID of an
+-- existing entry stops a running pruning pass from clearing it
+CREATE FUNCTION sectors_maintain_trash() RETURNS TRIGGER AS $$
+BEGIN
+    IF (TG_OP = 'UPDATE') THEN
+        INSERT INTO sector_trash (contract_sectors_map_id, sector_root)
+        VALUES (OLD.contract_sectors_map_id, OLD.sector_root)
+        ON CONFLICT (contract_sectors_map_id, sector_root) DO UPDATE SET id = EXCLUDED.id;
+    ELSIF (TG_OP = 'DELETE') THEN
+        INSERT INTO sector_trash (contract_sectors_map_id, sector_root)
+        SELECT contract_sectors_map_id, sector_root FROM old_rows WHERE contract_sectors_map_id IS NOT NULL
+        ON CONFLICT (contract_sectors_map_id, sector_root) DO UPDATE SET id = EXCLUDED.id;
+    END IF;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+-- skipped when the contract sectors map is deleted in the same transaction
+CREATE TRIGGER sectors_maintain_trash_update
+AFTER UPDATE OF contract_sectors_map_id ON sectors FOR EACH ROW
+WHEN (OLD.contract_sectors_map_id IS NOT NULL
+    AND OLD.contract_sectors_map_id IS DISTINCT FROM NEW.contract_sectors_map_id
+    AND current_setting('indexd.skip_sector_trash', TRUE) IS DISTINCT FROM 'on')
+EXECUTE FUNCTION sectors_maintain_trash();
+
+CREATE TRIGGER sectors_maintain_trash_delete
+AFTER DELETE ON sectors
+REFERENCING OLD TABLE AS old_rows
+FOR EACH STATEMENT EXECUTE FUNCTION sectors_maintain_trash();
+
+-- maintain the trashed sectors counter
+CREATE FUNCTION sector_trash_maintain_stats() RETURNS TRIGGER AS $$
+BEGIN
+    IF (TG_OP = 'INSERT') THEN
+        INSERT INTO stats_deltas (stat_name, stat_delta)
+        SELECT 'num_trashed_sectors', COUNT(*) FROM new_rows HAVING COUNT(*) > 0;
+    ELSIF (TG_OP = 'DELETE') THEN
+        INSERT INTO stats_deltas (stat_name, stat_delta)
+        SELECT 'num_trashed_sectors', -COUNT(*) FROM old_rows HAVING COUNT(*) > 0;
+    END IF;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER sector_trash_maintain_stats_insert
+AFTER INSERT ON sector_trash
+REFERENCING NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION sector_trash_maintain_stats();
+
+CREATE TRIGGER sector_trash_maintain_stats_delete
+AFTER DELETE ON sector_trash
+REFERENCING OLD TABLE AS old_rows
+FOR EACH STATEMENT EXECUTE FUNCTION sector_trash_maintain_stats();
+
+INSERT INTO stats (stat_name, stat_value) VALUES ('num_trashed_sectors', 0)
+ON CONFLICT (stat_name) DO NOTHING;`)
+		return err
+	},
 }

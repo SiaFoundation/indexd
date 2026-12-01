@@ -627,6 +627,15 @@ func TestContractsForPruning(t *testing.T) {
 	// add contracts for h2
 	addContract(hk2, types.FileContractID{7}, types.NewCurrency64(1), 100, contracts.ContractStateActive, true, now) // ok
 
+	addContract(hk2, types.FileContractID{8}, types.NewCurrency64(1), 100, contracts.ContractStateActive, true, now) // no trashed sectors
+
+	// trash a sector on every contract except contract 8
+	for i := range byte(7) {
+		if err := store.AddSectorTrash(types.FileContractID{i + 1}, []types.Hash256{{1}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// assert contracts for pruning for h1
 	contractIDs, err := store.ContractsForPruning(hk1)
 	if err != nil {
@@ -650,7 +659,7 @@ func TestContractsForPruning(t *testing.T) {
 	}
 }
 
-func TestPrunableContractRoots(t *testing.T) {
+func TestClassifyContractRoots(t *testing.T) {
 	store := initPostgres(t, zaptest.NewLogger(t).Named("postgres"))
 
 	// add account
@@ -700,18 +709,18 @@ func TestPrunableContractRoots(t *testing.T) {
 	slabID := slabIDs[0]
 
 	// freshly pinned slabs shouldn't have prunable roots
-	if indices, err := store.PrunableContractRoots(fcid1, roots[:2]); err != nil {
+	if prunable, _, err := store.ClassifyContractRoots(fcid1, roots[:2]); err != nil {
 		t.Fatal(err)
-	} else if len(indices) != 0 {
-		t.Fatalf("unexpected prunable indices, %+v", indices)
-	} else if indices, err := store.PrunableContractRoots(fcid2, roots[2:]); err != nil {
+	} else if len(prunable) != 0 {
+		t.Fatalf("unexpected prunable roots, %+v", prunable)
+	} else if prunable, _, err := store.ClassifyContractRoots(fcid2, roots[2:]); err != nil {
 		t.Fatal(err)
-	} else if len(indices) != 0 {
-		t.Fatalf("unexpected prunable indices, %+v", indices)
+	} else if len(prunable) != 0 {
+		t.Fatalf("unexpected prunable roots, %+v", prunable)
 	}
 
 	// unpinned sectors on another host are prunable
-	if prunable, err := store.PrunableContractRoots(fcid1, roots[2:]); err != nil {
+	if prunable, _, err := store.ClassifyContractRoots(fcid1, roots[2:]); err != nil {
 		t.Fatal(err)
 	} else if len(prunable) != 2 {
 		t.Fatalf("unexpected prunable roots, %+v", prunable)
@@ -733,22 +742,22 @@ func TestPrunableContractRoots(t *testing.T) {
 
 	// assert there are still no prunable roots for either contract after
 	// pinning
-	if indices, err := store.PrunableContractRoots(fcid1, roots[:2]); err != nil {
+	if prunable, _, err := store.ClassifyContractRoots(fcid1, roots[:2]); err != nil {
 		t.Fatal(err)
-	} else if len(indices) != 0 {
-		t.Fatalf("unexpected prunable indices, %+v", indices)
-	} else if indices, err := store.PrunableContractRoots(fcid2, roots[2:]); err != nil {
+	} else if len(prunable) != 0 {
+		t.Fatalf("unexpected prunable roots, %+v", prunable)
+	} else if prunable, _, err := store.ClassifyContractRoots(fcid2, roots[2:]); err != nil {
 		t.Fatal(err)
-	} else if len(indices) != 0 {
-		t.Fatalf("unexpected prunable indices, %+v", indices)
+	} else if len(prunable) != 0 {
+		t.Fatalf("unexpected prunable roots, %+v", prunable)
 	}
 
 	// sectors pinned to another contract are prunable, even on the same host
-	if prunable, err := store.PrunableContractRoots(fcid3, roots[:2]); err != nil {
+	if prunable, _, err := store.ClassifyContractRoots(fcid3, roots[:2]); err != nil {
 		t.Fatal(err)
 	} else if len(prunable) != 2 {
 		t.Fatalf("unexpected prunable roots, %+v", prunable)
-	} else if prunable, err := store.PrunableContractRoots(fcid1, roots[2:]); err != nil {
+	} else if prunable, _, err := store.ClassifyContractRoots(fcid1, roots[2:]); err != nil {
 		t.Fatal(err)
 	} else if len(prunable) != 2 {
 		t.Fatalf("unexpected prunable roots, %+v", prunable)
@@ -763,15 +772,75 @@ func TestPrunableContractRoots(t *testing.T) {
 	store.pruneAllDeletedSlabs(t)
 
 	// assert prunable roots for both contracts
-	if prunable, err := store.PrunableContractRoots(fcid1, roots[:2]); err != nil {
+	if prunable, _, err := store.ClassifyContractRoots(fcid1, roots[:2]); err != nil {
 		t.Fatal(err)
 	} else if len(prunable) != 1 || prunable[0] != roots[1] {
 		t.Fatalf("unexpected prunable roots, %+v", prunable)
-	} else if prunable, err := store.PrunableContractRoots(fcid2, roots[2:]); err != nil {
+	} else if prunable, _, err := store.ClassifyContractRoots(fcid2, roots[2:]); err != nil {
 		t.Fatal(err)
 	} else if len(prunable) != 1 || prunable[0] != roots[3] {
 		t.Fatalf("unexpected prunable roots, %+v", prunable)
 	}
+
+	trashFor := func(fcid types.FileContractID) map[types.Hash256]int64 {
+		t.Helper()
+		trash, err := store.ContractSectorTrash(fcid, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return trash
+	}
+	assertTrashed := func(n int64) {
+		t.Helper()
+		if stats, err := store.SectorStats(); err != nil {
+			t.Fatal(err)
+		} else if stats.Trashed != n {
+			t.Fatalf("expected %d trashed sectors, got %d", n, stats.Trashed)
+		}
+	}
+
+	// assert deleting the slab only trashed its sectors on their contracts
+	if trash := trashFor(fcid1); len(trash) != 1 || trash[roots[1]] == 0 {
+		t.Fatalf("unexpected trash on contract 1: %v", trash)
+	} else if trash := trashFor(fcid2); len(trash) != 1 || trash[roots[3]] == 0 {
+		t.Fatalf("unexpected trash on contract 2: %v", trash)
+	}
+	assertTrashed(2)
+
+	// unpinning a sector again refreshes its trash ID, so clearing the old ID
+	// keeps the entry
+	if err := store.MarkSectorsLost(hk1, roots[:1]); err != nil {
+		t.Fatal(err)
+	}
+	oldID := trashFor(fcid1)[roots[0]]
+	if oldID == 0 {
+		t.Fatal("expected sector to be trashed")
+	} else if err := store.PinSectors(fcid1, roots[:1]); err != nil {
+		t.Fatal(err)
+	} else if err := store.MarkSectorsLost(hk1, roots[:1]); err != nil {
+		t.Fatal(err)
+	} else if err := store.ClearSectorTrash([]int64{oldID}); err != nil {
+		t.Fatal(err)
+	} else if id := trashFor(fcid1)[roots[0]]; id == 0 || id == oldID {
+		t.Fatalf("expected a new trash ID, got %v", id)
+	}
+	assertTrashed(3)
+
+	// renew the contract and assert the trash moved to the renewed contract
+	renewedTo := types.FileContractID{4}
+	if err := store.AddRenewedContract(fcid1, renewedTo, newTestRevision(hk1), types.ZeroCurrency, types.ZeroCurrency, proto.Usage{}); err != nil {
+		t.Fatal(err)
+	} else if trash := trashFor(fcid1); len(trash) != 0 {
+		t.Fatalf("expected no trash on the original contract, got %v", trash)
+	} else if trash := trashFor(renewedTo); len(trash) != 2 {
+		t.Fatalf("expected 2 trashed sectors on the renewed contract, got %v", trash)
+	}
+
+	// delete the renewed contract and assert its trash is deleted with it
+	if err := store.DeleteContract(renewedTo); err != nil {
+		t.Fatal(err)
+	}
+	assertTrashed(1)
 }
 
 func TestPruneExpiredContractElements(t *testing.T) {
@@ -2396,7 +2465,7 @@ func BenchmarkContractsStats(b *testing.B) {
 	}
 }
 
-func BenchmarkPrunableContractRoots(b *testing.B) {
+func BenchmarkClassifyContractRoots(b *testing.B) {
 	store := initPostgres(b, zap.NewNop())
 
 	// benchmark parameters
@@ -2482,7 +2551,7 @@ func BenchmarkPrunableContractRoots(b *testing.B) {
 			b.SetBytes(batchSize * proto.SectorSize)
 			for b.Loop() {
 				fcid := types.FileContractID(hks[frand.Intn(len(hks))])
-				prunable, err := store.PrunableContractRoots(fcid, rootsByContract[fcid][:batchSize])
+				prunable, _, err := store.ClassifyContractRoots(fcid, rootsByContract[fcid][:batchSize])
 				if err != nil {
 					b.Fatal(err)
 				} else if len(prunable) == 0 || len(prunable) == int(batchSize) {

@@ -2948,6 +2948,16 @@ func TestHostsForPruning(t *testing.T) {
 	fcid1 := db.addTestContract(t, hk1)
 	fcid2 := db.addTestContract(t, hk2)
 
+	// give both contracts trash and allowance so they need pruning
+	for _, fcid := range []types.FileContractID{fcid1, fcid2} {
+		if err := db.AddSectorTrash(fcid, []types.Hash256{{1}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.pool.Exec(t.Context(), `UPDATE contracts SET remaining_allowance = 1`); err != nil {
+		t.Fatal(err)
+	}
+
 	// assert there's no hosts for pruning yet
 	if hks, err := db.HostsForPruning(); err != nil {
 		t.Fatal(err)

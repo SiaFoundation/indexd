@@ -3,6 +3,7 @@ package contracts_test
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -19,10 +20,8 @@ import (
 	"go.uber.org/zap/zaptest"
 )
 
-// concurrentPruningStore wraps a testStore and blocks ContractsForPruning until
-// all expected callers have fetched their contracts, ensuring they all try to
-// claim the same contracts. It counts successful and rejected claims, failed
-// claims count as neither.
+// concurrentPruningStore blocks ContractsForPruning until all callers fetched
+// their contracts and counts successful and rejected claims.
 type concurrentPruningStore struct {
 	testStore
 	barrier sync.WaitGroup
@@ -48,6 +47,18 @@ func (s *concurrentPruningStore) ContractsForPruning(hk types.PublicKey) ([]type
 	s.barrier.Done()
 	s.barrier.Wait()
 	return fcids, err
+}
+
+// checkedRootsStore wraps a testStore and records the roots passed to
+// ClassifyContractRoots.
+type checkedRootsStore struct {
+	testStore
+	checked []types.Hash256
+}
+
+func (s *checkedRootsStore) ClassifyContractRoots(contractID types.FileContractID, roots []types.Hash256) (prunable, unpinned []types.Hash256, err error) {
+	s.checked = append(s.checked, roots...)
+	return s.testStore.ClassifyContractRoots(contractID, roots)
 }
 
 func TestPerformContractPruningOnHost(t *testing.T) {
@@ -141,15 +152,19 @@ func TestPerformContractPruningOnHost(t *testing.T) {
 	r9 := types.Hash256{9}
 	r10 := types.Hash256{10}
 
-	// pin sectors to contracts in the database
-	// r1, r2 pinned to fcid1 (host has r1, r2, r3 - so r3 is prunable)
+	// r1, r2 pinned to fcid1 and r3 trashed (host has r1, r2, r3 - so r3 is prunable)
 	store.addPinnedSectors(t, hk1, fcid1, []types.Hash256{r1, r2})
-	// r4, r7, r8 pinned to fcid2 (host has r4, r5, r6, r7, r8 - so r5, r6 are prunable)
+	store.addTrashedSectors(t, hk1, fcid1, []types.Hash256{r3})
+	// r4, r7, r8 pinned to fcid2 and r5, r6 trashed (host has r4, r5, r6, r7, r8 - so r5, r6 are prunable)
 	store.addPinnedSectors(t, hk1, fcid2, []types.Hash256{r4, r7, r8})
-	// r9 pinned to fcid3 (host has r9 - nothing prunable)
-	store.addPinnedSectors(t, hk2, fcid3, []types.Hash256{r9})
-	// r10 pinned to fcid4 (host has r10, but RPCs fail)
-	store.addPinnedSectors(t, hk5, fcid4, []types.Hash256{r10})
+	store.addTrashedSectors(t, hk1, fcid2, []types.Hash256{r5, r6})
+	// r10 trashed on fcid4 (host has r10, but RPCs fail)
+	store.addTrashedSectors(t, hk5, fcid4, []types.Hash256{r10})
+	// r9 trashed on fcid3 and pinned to it again (host has r9 - nothing prunable)
+	store.addTrashedSectors(t, hk2, fcid3, []types.Hash256{r9})
+	if err := store.PinSectors(fcid3, []types.Hash256{r9}); err != nil {
+		t.Fatalf("failed to pin sectors: %v", err)
+	}
 
 	// prepare client mock
 	mock := newClientMock()
@@ -215,8 +230,7 @@ func TestPerformContractPruningOnHost(t *testing.T) {
 		t.Fatalf("expected index 2, got %v", call.indices)
 	}
 
-	// prune contracts on h2 with two concurrent callers that both fetch the
-	// same contracts before either claims them
+	// prune contracts on h2 with two concurrent callers
 	concurrentStore := &concurrentPruningStore{testStore: store}
 	concurrentStore.barrier.Add(2)
 	concurrentCM := contracts.NewTestContractManager(types.PublicKey{}, nil, nil, cmMock, concurrentStore, mock, nil, rev, contracts.NewContractLocker(), hmMock, nil, nil)
@@ -281,6 +295,13 @@ func TestPerformContractPruningOnHost(t *testing.T) {
 		t.Fatalf("failed to perform contract pruning: %v", err)
 	}
 
+	// assert only r10 is left in the trash, r9 was pinned again
+	if stats, err := store.SectorStats(); err != nil {
+		t.Fatalf("failed to fetch sector stats: %v", err)
+	} else if stats.Trashed != 1 {
+		t.Fatalf("expected 1 trashed sector, got %d", stats.Trashed)
+	}
+
 	allContracts, err := store.Contracts(0, 10)
 	if err != nil {
 		t.Fatalf("failed to fetch contracts: %v", err)
@@ -333,14 +354,22 @@ func TestPruneContractBatchBoundary(t *testing.T) {
 	r6 := types.Hash256{6}
 	r7 := types.Hash256{7}
 
-	// pin r1, r4 to the contract, making r2, r3, r5, r6, r7 prunable
+	// pin r1, r4 to the contract and trash r2, r3, r5, r6
 	store.addPinnedSectors(t, hk, fcid, []types.Hash256{r1, r4})
+	store.addTrashedSectors(t, hk, fcid, []types.Hash256{r2, r3, r5, r6})
+
+	// migrating r4 to the same host trashes it although it is still needed
+	if moved, err := store.MigrateSector(r4, hk); err != nil {
+		t.Fatal(err)
+	} else if !moved {
+		t.Fatal("expected r4 to be migrated")
+	}
 
 	mock := newClientMock()
 	hMock := mock.host(hk)
 
-	// host has all 7 sectors
-	hMock.sectorRoots[fcid] = []types.Hash256{r1, r2, r3, r4, r5, r6, r7}
+	// host has 7 roots with r2 stored twice and without r6
+	hMock.sectorRoots[fcid] = []types.Hash256{r1, r2, r3, r4, r5, r2, r7}
 
 	store.setContractSize(t, fcid, proto.SectorSize*7)
 	store.setRevisionFilesize(t, fcid, proto.SectorSize*7)
@@ -351,24 +380,48 @@ func TestPruneContractBatchBoundary(t *testing.T) {
 	// account for the reduced sector count to avoid requesting out-of-bounds
 	// ranges from the host
 	rev := contracts.NewRevisionManager(mock, cmMock, store, 1, zaptest.NewLogger(t))
-	cm := contracts.NewTestContractManager(types.PublicKey{}, nil, nil, cmMock, store, mock, nil, rev, contracts.NewContractLocker(), hmMock, nil, nil, contracts.WithSectorRootsBatchSize(3))
+	checkedStore := &checkedRootsStore{testStore: store}
+	cm := contracts.NewTestContractManager(types.PublicKey{}, nil, nil, cmMock, checkedStore, mock, nil, rev, contracts.NewContractLocker(), hmMock, nil, nil, contracts.WithSectorRootsBatchSize(3))
 
 	err := cm.PerformContractPruningOnHost(context.Background(), h, zap.NewNop())
 	if err != nil {
 		t.Fatalf("failed to prune contract: %v", err)
 	}
 
-	// FreeSectors should be called twice: once for batch 1 (r2, r3) and once
-	// for batch 2 (r5); if the batch boundary bug is present, the second
-	// SectorRoots call requests an out-of-bounds range and fails, so only
-	// batch 1's sectors get freed
+	// assert only trashed roots on the host were classified
+	for _, root := range checkedStore.checked {
+		if !slices.Contains([]types.Hash256{r2, r3, r4, r5}, root) {
+			t.Fatalf("unexpected classified root %v", root)
+		}
+	}
+
+	// assert both copies of r2 were freed and only r4 is left in the trash
 	if len(hMock.freeSectorsCalls) != 2 {
 		t.Fatalf("expected 2 FreeSectors calls, got %d", len(hMock.freeSectorsCalls))
+	} else if expected := []types.Hash256{r1, r4, r7}; !slices.Equal(hMock.sectorRoots[fcid], expected) {
+		t.Fatalf("expected remaining roots %v, got %v", expected, hMock.sectorRoots[fcid])
+	} else if trash, err := store.ContractSectorTrash(fcid, 100); err != nil {
+		t.Fatal(err)
+	} else if len(trash) != 1 || trash[r4] == 0 {
+		t.Fatalf("expected only r4 in the trash, got %v", trash)
 	}
-	// 4 sectors should remain: r1, r4 (pinned) + r6, r7 (swapped into earlier
-	// positions by FreeSectors but not visited again in this pruning pass)
-	if len(hMock.sectorRoots[fcid]) != 4 {
-		t.Fatalf("expected 4 remaining sectors, got %d", len(hMock.sectorRoots[fcid]))
+
+	// mark r4 as lost, its trash entry lets the next pass free it
+	if err := store.MarkSectorsLost(hk, []types.Hash256{r4}); err != nil {
+		t.Fatal(err)
+	}
+	store.scheduleContractsForPruning(t)
+	if err := cm.PerformContractPruningOnHost(context.Background(), h, zap.NewNop()); err != nil {
+		t.Fatal(err)
+	} else if !slices.Equal(hMock.sectorRoots[fcid], []types.Hash256{r1, r7}) {
+		t.Fatalf("expected remaining roots %v, got %v", []types.Hash256{r1, r7}, hMock.sectorRoots[fcid])
+	}
+
+	// assert the trash is empty
+	if stats, err := store.SectorStats(); err != nil {
+		t.Fatal(err)
+	} else if stats.Trashed != 0 {
+		t.Fatalf("expected 0 trashed sectors, got %d", stats.Trashed)
 	}
 }
 
@@ -390,8 +443,13 @@ func TestPruneContractRevisedBetweenBatches(t *testing.T) {
 
 	r1, r2, r3, r4, r5, r6, r7, r8, r9 := types.Hash256{1}, types.Hash256{2}, types.Hash256{3}, types.Hash256{4}, types.Hash256{5}, types.Hash256{6}, types.Hash256{7}, types.Hash256{8}, types.Hash256{9}
 
-	// host has r1-r7, only r1 and r4 are pinned
+	// host has r1-r7, only r1 and r4 are pinned and the rest is trashed
 	store.addPinnedSectors(t, hk, fcid, []types.Hash256{r1, r4})
+	store.addTrashedSectors(t, hk, fcid, []types.Hash256{r2, r3, r5, r6, r7})
+	trash, err := store.ContractSectorTrash(fcid, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
 	mock := newClientMock()
 	hMock := mock.host(hk)
 	hMock.prices = h.Settings.Prices
@@ -415,15 +473,21 @@ func TestPruneContractRevisedBetweenBatches(t *testing.T) {
 		}
 	}
 
-	// first batch frees r2, r3 which get replaced by r7, r6
-	if n, done, err := cm.PruneContractBatch(context.Background(), fcid, 0); err != nil {
+	// the tail batch frees r5, r6 and r7
+	if n, next, err := cm.PruneContractBatch(context.Background(), fcid, math.MaxUint64, trash); err != nil {
 		t.Fatal(err)
-	} else if n != 2 || done {
-		t.Fatalf("expected 2 pruned and not done, got %d %t", n, done)
+	} else if n != 3 || next != 4 {
+		t.Fatalf("expected 3 pruned and next end 4, got %d %d", n, next)
 	}
-	assertFilesize(5)
+	assertFilesize(4)
 
-	// pinning loop appends r8, r9 in between batches
+	// migrate r3 to the same host and let the pinning loop append it with r8
+	// and r9
+	if moved, err := store.MigrateSector(r3, hk); err != nil {
+		t.Fatal(err)
+	} else if !moved {
+		t.Fatal("expected r3 to be migrated")
+	}
 	store.addUnpinnedSectors(t, hk, []types.Hash256{r8, r9})
 	if err := cm.PerformSectorPinningOnHost(context.Background(), h, zap.NewNop()); err != nil {
 		t.Fatal(err)
@@ -432,30 +496,26 @@ func TestPruneContractRevisedBetweenBatches(t *testing.T) {
 	}
 	assertFilesize(7)
 
-	// second batch must see the new filesize, it covers r4, r5, r8 and frees r5
-	if n, done, err := cm.PruneContractBatch(context.Background(), fcid, 3); err != nil {
+	// r3 is pinned again, so only r2 is freed
+	if n, next, err := cm.PruneContractBatch(context.Background(), fcid, 4, trash); err != nil {
 		t.Fatal(err)
-	} else if n != 1 || done {
-		t.Fatalf("expected 1 pruned and not done, got %d %t", n, done)
-	} else if call := hMock.sectorRootsCalls[len(hMock.sectorRootsCalls)-1]; call.offset != 3 || call.length != 3 {
-		t.Fatalf("expected offset 3 and length 3, got %d %d", call.offset, call.length)
-	} else if call := hMock.freeSectorsCalls[len(hMock.freeSectorsCalls)-1]; !slices.Equal(call.indices, []uint64{4}) {
-		t.Fatalf("expected to free index 4, got %v", call.indices)
+	} else if n != 1 || next != 1 {
+		t.Fatalf("expected 1 pruned and next end 1, got %d %d", n, next)
 	}
 	assertFilesize(6)
 
-	// third batch is past the end
-	if n, done, err := cm.PruneContractBatch(context.Background(), fcid, 6); err != nil {
+	// the last batch frees nothing and finishes the scan
+	if n, next, err := cm.PruneContractBatch(context.Background(), fcid, 1, trash); err != nil {
 		t.Fatal(err)
-	} else if n != 0 || !done {
-		t.Fatalf("expected 0 pruned and done, got %d %t", n, done)
+	} else if n != 0 || next != 0 {
+		t.Fatalf("expected 0 pruned and next end 0, got %d %d", n, next)
 	}
 
-	// pinned sectors are untouched
-	if expected := []types.Hash256{r1, r6, r7, r4, r9, r8}; !slices.Equal(hMock.sectorRoots[fcid], expected) {
-		t.Fatalf("expected roots %v, got %v", expected, hMock.sectorRoots[fcid])
-	}
-	for _, root := range []types.Hash256{r1, r4, r8, r9} {
+	// assert pinned sectors are untouched
+	for _, root := range []types.Hash256{r1, r3, r4, r8, r9} {
+		if !slices.Contains(hMock.sectorRoots[fcid], root) {
+			t.Fatalf("expected host to keep %v", root)
+		}
 		if got := store.getSectorContractID(t, root); got == nil || *got != fcid {
 			t.Fatalf("expected %v to be pinned to %v", root, fcid)
 		}
