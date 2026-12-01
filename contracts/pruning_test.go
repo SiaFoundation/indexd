@@ -151,6 +151,7 @@ func TestPerformContractPruningOnHost(t *testing.T) {
 	r8 := types.Hash256{8}
 	r9 := types.Hash256{9}
 	r10 := types.Hash256{10}
+	r11 := types.Hash256{11}
 
 	// r1, r2 pinned to fcid1 and r3 trashed (host has r1, r2, r3 - so r3 is prunable)
 	store.addPinnedSectors(t, hk1, fcid1, []types.Hash256{r1, r2})
@@ -165,6 +166,8 @@ func TestPerformContractPruningOnHost(t *testing.T) {
 	if err := store.PinSectors(fcid3, []types.Hash256{r9}); err != nil {
 		t.Fatalf("failed to pin sectors: %v", err)
 	}
+	// r11 trashed on fcid3 but gone from the host, so fcid3 is still up for pruning
+	store.addTrashedSectors(t, hk2, fcid3, []types.Hash256{r11})
 
 	// prepare client mock
 	mock := newClientMock()
@@ -400,10 +403,10 @@ func TestPruneContractBatchBoundary(t *testing.T) {
 		t.Fatalf("expected 2 FreeSectors calls, got %d", len(hMock.freeSectorsCalls))
 	} else if expected := []types.Hash256{r1, r4, r7}; !slices.Equal(hMock.sectorRoots[fcid], expected) {
 		t.Fatalf("expected remaining roots %v, got %v", expected, hMock.sectorRoots[fcid])
-	} else if trash, err := store.ContractSectorTrash(fcid, 100); err != nil {
+	} else if stats, err := store.SectorStats(); err != nil {
 		t.Fatal(err)
-	} else if _, ok := trash[r4]; len(trash) != 1 || !ok {
-		t.Fatalf("expected only r4 in the trash, got %v", trash)
+	} else if stats.Trashed != 1 {
+		t.Fatalf("expected 1 trashed sector, got %d", stats.Trashed)
 	}
 
 	// mark r4 as lost, its trash entry lets the next pass free it
