@@ -1109,6 +1109,12 @@ components:
           description: Whether the account is ready to be used. This only returns 'false' after an account is created. Once an account is ready it will remain ready. Getting ready can take up to a few minutes
         app:
           $ref: "#/components/schemas/AppMeta"
+        friendlyName:
+          type: string
+          description: Admin-assigned name used to tell apart accounts with the same app ID registered with the same connect key. Separate from the app-provided app.name.
+        friendlyDescription:
+          type: string
+          description: Admin-assigned description used to tell apart accounts with the same app ID registered with the same connect key. Separate from the app-provided app.description.
         lastUsed:
           type: string
           format: date-time
@@ -1861,6 +1867,14 @@ components:
           type: integer
           format: uint64
           description: Maximum number of bytes that may be pinned by this account
+        friendlyName:
+          type: string
+          maxLength: 128
+          description: Admin-assigned name used to tell apart accounts with the same app ID registered with the same connect key. At most 128 bytes. An empty string clears it.
+        friendlyDescription:
+          type: string
+          maxLength: 1024
+          description: Admin-assigned description used to tell apart accounts with the same app ID registered with the same connect key. At most 1024 bytes. An empty string clears it.
 
     PutQuotaRequest:
       type: object

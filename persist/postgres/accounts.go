@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
+	"strings"
 
 	proto "go.sia.tech/core/rhp/v4"
 	"go.sia.tech/core/types"
@@ -29,6 +32,12 @@ func sqlAccountReady(thresholdParam string) string {
 ) ready) >= ` + thresholdParam + `)`
 }
 
+// sqlAccountColumns returns the columns scanned by scanAccount. It expects the
+// aliases a (accounts), ak (app_connect_keys) and q (quotas).
+func sqlAccountColumns(thresholdParam string) string {
+	return `a.public_key, ak.app_key, a.max_pinned_data, q.max_pinned_data, ak.pinned_data, a.pinned_data, a.pinned_size, ` + sqlAccountReady(thresholdParam) + `, a.app_id, a.name, a.description, a.logo_url, a.service_url, a.friendly_name, a.friendly_description, a.last_used`
+}
+
 // Accounts returns a list of account keys.
 func (s *Store) Accounts(offset, limit int, opts ...accounts.QueryAccountsOpt) (accs []accounts.Account, err error) {
 	if err := validateOffsetLimit(offset, limit); err != nil {
@@ -40,6 +49,11 @@ func (s *Store) Accounts(offset, limit int, opts ...accounts.QueryAccountsOpt) (
 	var queryOpts accounts.QueryAccountsOptions
 	for _, opt := range opts {
 		opt(&queryOpts)
+	}
+
+	orderClause, err := buildAccountOrderByClause(queryOpts.Sorting)
+	if err != nil {
+		return nil, err
 	}
 
 	if err := s.transaction(func(ctx context.Context, tx *txn) (err error) {
@@ -54,16 +68,16 @@ func (s *Store) Accounts(offset, limit int, opts ...accounts.QueryAccountsOpt) (
 			}
 		}
 
-		rows, err := tx.Query(ctx, `
-			SELECT a.public_key, ak.app_key, a.max_pinned_data, q.max_pinned_data, ak.pinned_data, a.pinned_data, a.pinned_size, `+sqlAccountReady("$4")+`, a.app_id, a.name, a.description, a.logo_url, a.service_url, a.last_used
+		rows, err := tx.Query(ctx, fmt.Sprintf(`
+			SELECT %s
 			FROM accounts a
 			INNER JOIN app_connect_keys ak ON ak.id = a.connect_key_id
 			INNER JOIN quotas q ON q.name = ak.quota_name
 			WHERE a.deleted_at IS NULL AND
 			($1::integer IS NULL OR connect_key_id = $1::integer)
-			ORDER BY a.id
+			%s
 			LIMIT $2 OFFSET $3
-			`, connectKeyID, limit, offset, accounts.ReadyHostThreshold)
+			`, sqlAccountColumns("$4"), orderClause), connectKeyID, limit, offset, accounts.ReadyHostThreshold)
 		if err != nil {
 			return fmt.Errorf("failed to query accounts: %w", err)
 		}
@@ -89,7 +103,7 @@ func (s *Store) Account(ak types.PublicKey) (accounts.Account, error) {
 	var account accounts.Account
 	account.AccountKey = proto.Account(ak) // no need to fetch key
 	err := s.transaction(func(ctx context.Context, tx *txn) (err error) {
-		account, err = scanAccount(tx.QueryRow(ctx, `SELECT a.public_key, ak.app_key, a.max_pinned_data, q.max_pinned_data, ak.pinned_data, a.pinned_data, a.pinned_size, `+sqlAccountReady("$2")+`, a.app_id, a.name, a.description, a.logo_url, a.service_url, a.last_used
+		account, err = scanAccount(tx.QueryRow(ctx, `SELECT `+sqlAccountColumns("$2")+`
 FROM accounts a
 INNER JOIN app_connect_keys ak ON ak.id = a.connect_key_id
 INNER JOIN quotas q ON q.name = ak.quota_name
@@ -148,13 +162,19 @@ RETURNING TRUE`, sqlPublicKey(acc)).Scan(&deleted)
 
 // UpdateAccount updates the given account with any non-null fields provided.
 func (s *Store) UpdateAccount(ak types.PublicKey, updates accounts.UpdateAccountRequest) error {
-	if updates.MaxPinnedData == nil {
+	if updates.MaxPinnedData == nil && updates.FriendlyName == nil && updates.FriendlyDescription == nil {
 		return nil // no changes
 	}
 	return s.transaction(func(ctx context.Context, tx *txn) error {
-		res, err := tx.Exec(ctx, `UPDATE accounts SET max_pinned_data = $1 WHERE public_key = $2 AND deleted_at IS NULL`, *updates.MaxPinnedData, sqlPublicKey(ak))
+		// nil fields leave the column unchanged
+		res, err := tx.Exec(ctx, `
+			UPDATE accounts SET
+				max_pinned_data = COALESCE($1, max_pinned_data),
+				friendly_name = COALESCE($2, friendly_name),
+				friendly_description = COALESCE($3, friendly_description)
+			WHERE public_key = $4 AND deleted_at IS NULL`, updates.MaxPinnedData, updates.FriendlyName, updates.FriendlyDescription, sqlPublicKey(ak))
 		if err != nil {
-			return fmt.Errorf("failed to update max pinned data: %w", err)
+			return fmt.Errorf("failed to update account: %w", err)
 		} else if res.RowsAffected() != 1 {
 			return accounts.ErrNotFound
 		}
@@ -364,7 +384,37 @@ func scanAccount(s scanner) (account accounts.Account, err error) {
 		&account.App.Description,
 		&account.App.LogoURL,
 		&account.App.ServiceURL,
+		&account.FriendlyName,
+		&account.FriendlyDescription,
 		&account.LastUsed,
 	)
 	return
+}
+
+func buildAccountOrderByClause(sorts []accounts.AccountSortOpt) (string, error) {
+	// a.id breaks ties so pagination is deterministic
+	if len(sorts) == 0 {
+		return "ORDER BY a.id", nil
+	}
+
+	sortMapping := map[string]string{
+		"lastUsed": "a.last_used",
+	}
+
+	parts := make([]string, 0, len(sorts)+1)
+	for _, sort := range sorts {
+		column, ok := sortMapping[sort.Field]
+		if !ok {
+			return "", fmt.Errorf("%w: invalid sort column: %q, must be one of %v", accounts.ErrInvalidSortField, sort.Field, slices.Collect(maps.Keys(sortMapping)))
+		}
+
+		if sort.Descending {
+			parts = append(parts, fmt.Sprintf("%s DESC", column))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s ASC", column))
+		}
+	}
+
+	parts = append(parts, "a.id")
+	return "ORDER BY " + strings.Join(parts, ", "), nil
 }

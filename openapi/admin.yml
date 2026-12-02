@@ -509,6 +509,32 @@ paths:
           description: If specified, only accounts associated with the specified connect key will be returned.
           schema:
             type: string
+        - name: sortby
+          in: query
+          description: >
+            Field to sort by. Can be specified multiple times for multi-level
+            sorting. Ties are broken by creation order. Sorting by lastUsed can
+            reorder accounts between requests, so offset pagination can repeat
+            or skip accounts.
+          required: false
+          schema:
+            type: array
+            items:
+              type: string
+              enum:
+                - lastUsed
+          style: form
+          explode: true
+        - name: desc
+          in: query
+          description: Whether to sort in descending order. Must be provided for each sortby parameter.
+          required: false
+          schema:
+            type: array
+            items:
+              type: boolean
+          style: form
+          explode: true
       operationId: getAccounts
       responses:
         "200":
@@ -601,7 +627,7 @@ paths:
       tags:
         - accounts
       summary: Update account fields
-      description: Partially update an account. Currently only supports updating the maximum pinned data limit.
+      description: Partially update an account. Only the fields present in the request body are updated.
       operationId: patchAccount
       parameters:
         - name: accountkey
@@ -618,6 +644,8 @@ paths:
       responses:
         "200":
           description: Account updated successfully
+        "400":
+          description: Friendly name or description is too long
         "404":
           description: Account not found
   /account/{accountkey}/slabs/prune:
