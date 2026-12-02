@@ -1288,18 +1288,24 @@ func (s *Store) MigrateSector(root types.Hash256, hostKey types.PublicKey) (migr
 	return
 }
 
+// detachLostSectors detaches the given sectors from their host and contract
+// and trashes them. The sector trash trigger is only skipped for the duration
+// of the update so later statements in the transaction still trash sectors.
 func detachLostSectors(ctx context.Context, tx *txn, sectorIDs []int64) error {
 	if _, err := tx.Exec(ctx, sqlSkipSectorTrash); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `WITH detached AS (
+	if _, err := tx.Exec(ctx, `WITH detached AS (
 		UPDATE sectors SET host_id = NULL, contract_sectors_map_id = NULL
 		WHERE id = ANY($1)
 		RETURNING OLD.contract_sectors_map_id, OLD.sector_root
 	)
 	INSERT INTO sector_trash (contract_sectors_map_id, sector_root)
 	SELECT contract_sectors_map_id, sector_root FROM detached WHERE contract_sectors_map_id IS NOT NULL
-	ON CONFLICT (contract_sectors_map_id, sector_root) DO UPDATE SET id = EXCLUDED.id`, sectorIDs)
+	ON CONFLICT (contract_sectors_map_id, sector_root) DO UPDATE SET id = EXCLUDED.id`, sectorIDs); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `SET LOCAL indexd.skip_sector_trash = 'off'`)
 	return err
 }
 
