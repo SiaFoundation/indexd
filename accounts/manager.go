@@ -134,8 +134,11 @@ func (m *AccountManager) Accounts(ctx context.Context, offset, limit int, opts .
 	return m.store.Accounts(offset, limit, opts...)
 }
 
-// UpdateAccount updates the given account.
+// UpdateAccount updates the non-nil fields of the given account.
 func (m *AccountManager) UpdateAccount(ctx context.Context, ak types.PublicKey, updates UpdateAccountRequest) error {
+	if err := updates.Validate(); err != nil {
+		return err
+	}
 	return m.store.UpdateAccount(ak, updates)
 }
 

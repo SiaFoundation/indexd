@@ -141,6 +141,14 @@ func WithSort(sortby string, desc bool) HostQueryParameterOption {
 	}
 }
 
+// WithAccountSort is like [WithSort] but for account queries.
+func WithAccountSort(sortby string, desc bool) api.URLQueryParameterOption {
+	return func(q url.Values) {
+		q.Add("sortby", sortby)
+		q.Add("desc", strconv.FormatBool(desc))
+	}
+}
+
 // AlertQueryParameterOption is an option to configure the query string for the
 // Alerts endpoint.
 type AlertQueryParameterOption api.URLQueryParameterOption
