@@ -153,7 +153,7 @@ func (s *Store) ListSpaceObjects(account proto.Account, key types.PublicKey, cur
 		events = make([]slabs.ObjectEvent, len(page))
 		objectSlabs := make(map[int64]*[]slabs.SlabSlice, len(ids))
 		for i, event := range page {
-			events[i] = slabs.ObjectEvent{Key: event.Key, Deleted: event.Deleted, UpdatedAt: event.UpdatedAt}
+			events[i] = slabs.ObjectEvent{Key: event.Key, Deleted: event.Deleted, Unrecoverable: event.Unrecoverable, UpdatedAt: event.UpdatedAt}
 			if event.Object != nil {
 				events[i].Object = event.Object.WithSlabs(nil)
 			}
@@ -169,13 +169,6 @@ func (s *Store) ListSpaceObjects(account proto.Account, key types.PublicKey, cur
 				events[i].Deleted, events[i].Object = true, nil
 			}
 		}
-		unrecoverable, err := unrecoverableObjects(ctx, tx, sqlUnrecoverableSpaceObjects, ids)
-		if err != nil {
-			return err
-		}
-		for _, i := range unrecoverable {
-			events[i].Unrecoverable = true
-		}
 		return nil
 	})
 	return
@@ -188,19 +181,8 @@ func (s *Store) ListSpaceObjectsWithoutSlabs(account proto.Account, key types.Pu
 		if err != nil {
 			return err
 		}
-		var ids map[int64]int
-		events, ids, err = listSpaceObjectEvents(ctx, tx, id, cursor, limit)
-		if err != nil {
-			return err
-		}
-		unrecoverable, err := unrecoverableObjects(ctx, tx, sqlUnrecoverableSpaceObjects, ids)
-		if err != nil {
-			return err
-		}
-		for _, i := range unrecoverable {
-			events[i].Unrecoverable = true
-		}
-		return nil
+		events, _, err = listSpaceObjectEvents(ctx, tx, id, cursor, limit)
+		return err
 	})
 	return
 }
@@ -413,6 +395,9 @@ func listSpaceObjectEvents(ctx context.Context, tx *txn, spaceID int64, cursor s
 		if events[i].Object == nil {
 			events[i].Deleted = true
 		}
+	}
+	if err := markUnrecoverable(ctx, tx, sqlUnrecoverableSpaceObjects, events, ids); err != nil {
+		return nil, nil, err
 	}
 	return events, ids, nil
 }

@@ -152,6 +152,15 @@ func (s *Store) pinRandomObject(t testing.TB, acc proto.Account, ss []slabs.Slab
 	return obj
 }
 
+func (s *Store) pinRandomSpaceObject(t testing.TB, acc proto.Account, space types.PublicKey, ss []slabs.SlabSlice) slabs.SealedObject {
+	t.Helper()
+	obj := s.pinRandomObject(t, acc, ss)
+	if err := s.PinSpaceObject(acc, space, obj.PinRequest()); err != nil {
+		t.Fatal(err)
+	}
+	return obj
+}
+
 func TestObject(t *testing.T) {
 	store := initPostgres(t, zap.NewNop())
 	acc := proto.Account{1}
