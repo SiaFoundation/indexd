@@ -1164,8 +1164,8 @@ func (s *Store) UnhealthySlabs(cursor int64, limit int) (unhealthy []slabs.SlabI
 // sectors were updated.
 func (s *Store) RecordSlabMigrated(slabID slabs.SlabID) error {
 	return s.transaction(func(ctx context.Context, tx *txn) error {
-		if _, err := tx.Exec(ctx, `SELECT republish_slab_object_events(ARRAY[$1::bytea])`, sqlHash256(slabID)); err != nil {
-			return fmt.Errorf("failed to republish affected object events: %w", err)
+		if _, err := tx.Exec(ctx, `SELECT queue_slab_republish($1)`, sqlHash256(slabID)); err != nil {
+			return fmt.Errorf("failed to queue migrated slab: %w", err)
 		}
 		return nil
 	})

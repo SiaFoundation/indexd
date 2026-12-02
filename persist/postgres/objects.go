@@ -128,20 +128,14 @@ func (s *Store) ListObjects(account proto.Account, cursor slabs.Cursor, limit in
 		events = make([]slabs.ObjectEvent, len(page))
 		for i, event := range page {
 			events[i] = slabs.ObjectEvent{
-				Key:       event.Key,
-				Deleted:   event.Deleted,
-				UpdatedAt: event.UpdatedAt,
+				Key:           event.Key,
+				Deleted:       event.Deleted,
+				Unrecoverable: event.Unrecoverable,
+				UpdatedAt:     event.UpdatedAt,
 			}
 			if event.Object != nil {
 				events[i].Object = event.Object.WithSlabs(pageSlabs[i])
 			}
-		}
-		unrecoverable, err := unrecoverableObjects(ctx, tx, sqlUnrecoverableObjects, eventByID)
-		if err != nil {
-			return err
-		}
-		for _, i := range unrecoverable {
-			events[i].Unrecoverable = true
 		}
 		return nil
 	})
@@ -157,19 +151,8 @@ func (s *Store) ListObjectsWithoutSlabs(account proto.Account, cursor slabs.Curs
 			return err
 		}
 
-		var eventByID map[int64]int
-		events, eventByID, err = listObjectEvents(ctx, tx, accountID, cursor, limit)
-		if err != nil {
-			return err
-		}
-		unrecoverable, err := unrecoverableObjects(ctx, tx, sqlUnrecoverableObjects, eventByID)
-		if err != nil {
-			return err
-		}
-		for _, i := range unrecoverable {
-			events[i].Unrecoverable = true
-		}
-		return nil
+		events, _, err = listObjectEvents(ctx, tx, accountID, cursor, limit)
+		return err
 	})
 	return
 }
@@ -235,28 +218,30 @@ func listObjectEvents(ctx context.Context, tx *txn, accountID int64, cursor slab
 			}
 		}
 	}
+	if err := markUnrecoverable(ctx, tx, sqlUnrecoverableObjects, events, eventByID); err != nil {
+		return nil, nil, err
+	}
 	return events, eventByID, nil
 }
 
-// unrecoverableObjects returns the event indexes of the objects in eventByID
-// that query finds to have an unrecoverable slab.
-func unrecoverableObjects(ctx context.Context, tx *txn, query string, eventByID map[int64]int) ([]int, error) {
+// markUnrecoverable flags the events of the objects in eventByID that query
+// finds to have an unrecoverable slab.
+func markUnrecoverable(ctx context.Context, tx *txn, query string, events []slabs.ObjectEventWithoutSlabs, eventByID map[int64]int) error {
 	if len(eventByID) == 0 {
-		return nil, nil
+		return nil
 	}
 	rows, err := tx.Query(ctx, query, slices.Collect(maps.Keys(eventByID)))
 	if err != nil {
-		return nil, fmt.Errorf("failed to query unrecoverable objects: %w", err)
+		return fmt.Errorf("failed to query unrecoverable objects: %w", err)
 	}
-	unrecoverable, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (int, error) {
-		var id int64
-		err := row.Scan(&id)
-		return eventByID[id], err
-	})
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
-		return nil, fmt.Errorf("failed to scan unrecoverable objects: %w", err)
+		return fmt.Errorf("failed to scan unrecoverable objects: %w", err)
 	}
-	return unrecoverable, nil
+	for _, id := range ids {
+		events[eventByID[id]].Unrecoverable = true
+	}
+	return nil
 }
 
 // ObjectSlabs returns a page of the object's slab slices in slab_index order,
@@ -591,7 +576,7 @@ AND slabs.digest = ANY($2)`, accountID, args).Scan(&count); err != nil {
 // publish so a backlog cannot hold the settings row for the whole drain.
 const objectEventPublishBatchSize = 25000
 
-// slabRepublishBatchSize bounds how many flagged slabs one republish drains.
+// slabRepublishBatchSize bounds how many queued slabs one republish drains.
 const slabRepublishBatchSize = 1000
 
 // PublishObjectEvents assigns stream positions to object events that do not
@@ -661,30 +646,34 @@ func (s *Store) publishObjectEvents(limit int) error {
 }
 
 // RepublishPendingSlabEvents republishes the events of the objects referencing
-// slabs whose recoverability changed, draining at most one batch of slabs.
+// queued slabs, draining at most one batch.
 func (s *Store) RepublishPendingSlabEvents(ctx context.Context) error {
-	// clearing a slab's flag and resetting the positions of its events commit
-	// together, so a drain that fails leaves the work for the next one. Only
-	// the claim skips locked rows, skipping an event row would clear the flag
-	// without republishing it
 	_, err := s.pool.Exec(ctx, `
 		WITH batch AS MATERIALIZED (
-			SELECT id
-			FROM slabs
-			WHERE republish_pending
-			ORDER BY id
+			SELECT ctid, slab_digest
+			FROM slab_republish_queue
+			ORDER BY slab_digest
 			LIMIT $1
-			FOR NO KEY UPDATE SKIP LOCKED
-		), drained AS (
-			UPDATE slabs AS s
-			SET republish_pending = FALSE
-			FROM batch
-			WHERE s.id = batch.id
-			RETURNING s.digest
+			FOR UPDATE SKIP LOCKED
+		), claimed AS (
+			DELETE FROM slab_republish_queue
+			WHERE ctid IN (SELECT ctid FROM batch)
+		), personal AS (
+			UPDATE object_events SET updated_at = NULL
+			WHERE updated_at IS NOT NULL AND (account_id, object_key) IN (
+				SELECT o.account_id, o.object_key
+				FROM object_slabs os
+				INNER JOIN objects o ON os.object_id = o.id
+				WHERE os.slab_digest IN (SELECT slab_digest FROM batch)
+			)
 		)
-		SELECT republish_slab_object_events(array_agg(digest))
-		FROM drained
-		HAVING count(*) > 0`, slabRepublishBatchSize)
+		UPDATE space_object_events SET updated_at = NULL
+		WHERE updated_at IS NOT NULL AND (space_id, object_key) IN (
+			SELECT o.space_id, o.object_key
+			FROM space_object_slabs os
+			INNER JOIN space_objects o ON os.object_id = o.id
+			WHERE os.slab_digest IN (SELECT slab_digest FROM batch)
+		)`, slabRepublishBatchSize)
 	if err != nil {
 		return fmt.Errorf("failed to republish pending slab events: %w", err)
 	}

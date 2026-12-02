@@ -552,11 +552,11 @@ func TestMigrationCarriesOverUnrecoverableSlabs(t *testing.T) {
 	assertStats(0, 0)
 }
 
-// TestMigrationFlagsMarkedSlabs asserts the migration schedules a republish of
+// TestMigrationQueuesMarkedSlabs asserts the migration schedules a republish of
 // the objects already on an unrecoverable slab.
-func TestMigrationFlagsMarkedSlabs(t *testing.T) {
+func TestMigrationQueuesMarkedSlabs(t *testing.T) {
 	ctx := context.Background()
-	const previousVersion = 32 // last schema without the republish flag
+	const previousVersion = 32 // last schema without the republish queue
 	store := initV1Database(t, connectionInfoFromEnv(), "", func(pool *pgxpool.Pool) {
 		old := &Store{pool: pool, log: zaptest.NewLogger(t)}
 		if err := old.upgradeDatabase(1, previousVersion); err != nil {
@@ -594,7 +594,7 @@ func TestMigrationFlagsMarkedSlabs(t *testing.T) {
 	assertPending := func(slab string, expected bool) {
 		t.Helper()
 		var pending bool
-		if err := store.pool.QueryRow(ctx, `SELECT republish_pending FROM slabs WHERE digest = sha256($1::bytea)`, []byte(slab)).Scan(&pending); err != nil {
+		if err := store.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM slab_republish_queue WHERE slab_digest = sha256($1::bytea))`, []byte(slab)).Scan(&pending); err != nil {
 			t.Fatal(err)
 		} else if pending != expected {
 			t.Fatal("unexpected", slab, pending)

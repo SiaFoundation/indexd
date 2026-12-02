@@ -398,7 +398,7 @@ func (m *SlabManager) performObjectEventPublish(context.Context) error {
 }
 
 // performSlabEventRepublish republishes the events of the objects referencing
-// slabs whose recoverability changed since the last run.
+// queued slabs.
 func (m *SlabManager) performSlabEventRepublish(ctx context.Context) error {
 	return m.store.RepublishPendingSlabEvents(ctx)
 }
