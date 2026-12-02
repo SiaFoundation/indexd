@@ -753,4 +753,27 @@ FOR EACH STATEMENT EXECUTE FUNCTION space_objects_maintain_totals();`)
 		_, err := tx.Exec(ctx, `ALTER TABLE space_objects DROP COLUMN account_key`)
 		return err
 	},
+	func(ctx context.Context, tx *txn, log *zap.Logger) error {
+		_, err := tx.Exec(ctx, `
+CREATE INDEX slabs_unrecoverable_idx ON slabs(digest) WHERE unrecoverable_reason IS NOT NULL;
+CREATE TABLE slab_republish_queue (slab_digest BYTEA PRIMARY KEY);
+CREATE FUNCTION queue_slab_republish(digest BYTEA) RETURNS VOID AS $$
+BEGIN
+    INSERT INTO slab_republish_queue (slab_digest) VALUES (digest)
+    ON CONFLICT (slab_digest) DO UPDATE SET slab_digest = EXCLUDED.slab_digest;
+END;
+$$ LANGUAGE plpgsql;
+CREATE FUNCTION slabs_queue_republish() RETURNS TRIGGER AS $$
+BEGIN
+    PERFORM queue_slab_republish(NEW.digest);
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+CREATE TRIGGER slabs_queue_republish
+AFTER UPDATE OF unrecoverable_reason ON slabs FOR EACH ROW
+WHEN ((OLD.unrecoverable_reason IS NULL) IS DISTINCT FROM (NEW.unrecoverable_reason IS NULL))
+EXECUTE FUNCTION slabs_queue_republish();
+INSERT INTO slab_republish_queue (slab_digest) SELECT digest FROM slabs WHERE unrecoverable_reason IS NOT NULL;`)
+		return err
+	},
 }
