@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -277,6 +278,137 @@ func TestAccountQuotaFields(t *testing.T) {
 	// no usage
 	setUsage(t, acc1, 0, 0)
 	assertAccount(t, acc1, 500, 1000, 0, 0)
+}
+
+func TestUpdateAccount(t *testing.T) {
+	store := initPostgres(t, zaptest.NewLogger(t).Named("postgres"))
+
+	pk := types.GeneratePrivateKey().PublicKey()
+	store.addTestAccount(t, pk)
+
+	assertAccount := func(t *testing.T, acc accounts.Account, maxPinned uint64, name, description string) {
+		t.Helper()
+		switch {
+		case acc.MaxPinnedData != maxPinned:
+			t.Fatalf("expected max pinned data %d, got %d", maxPinned, acc.MaxPinnedData)
+		case acc.FriendlyName != name:
+			t.Fatalf("expected friendly name %q, got %q", name, acc.FriendlyName)
+		case acc.FriendlyDescription != description:
+			t.Fatalf("expected friendly description %q, got %q", description, acc.FriendlyDescription)
+		}
+	}
+
+	// assertUpdated checks both Account and Accounts
+	assertUpdated := func(t *testing.T, maxPinned uint64, name, description string) {
+		t.Helper()
+		acc, err := store.Account(pk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertAccount(t, acc, maxPinned, name, description)
+
+		accs, err := store.Accounts(0, 10)
+		if err != nil {
+			t.Fatal(err)
+		} else if len(accs) != 1 {
+			t.Fatalf("expected 1 account, got %d", len(accs))
+		}
+		assertAccount(t, accs[0], maxPinned, name, description)
+	}
+
+	assertUpdated(t, math.MaxInt64, "", "")
+
+	// steps run in order, unset fields keep the previous step's value
+	steps := []struct {
+		label       string
+		req         accounts.UpdateAccountRequest
+		maxPinned   uint64
+		name        string
+		description string
+	}{
+		{"no fields set is a no-op", accounts.UpdateAccountRequest{}, math.MaxInt64, "", ""},
+		{"set only the friendly name", accounts.UpdateAccountRequest{FriendlyName: new("laptop")}, math.MaxInt64, "laptop", ""},
+		{"set only the friendly description", accounts.UpdateAccountRequest{FriendlyDescription: new("work laptop")}, math.MaxInt64, "laptop", "work laptop"},
+		{"set only the max pinned data", accounts.UpdateAccountRequest{MaxPinnedData: new(uint64(1000))}, 1000, "laptop", "work laptop"},
+		{"set all fields at once", accounts.UpdateAccountRequest{MaxPinnedData: new(uint64(2000)), FriendlyName: new("desktop"), FriendlyDescription: new("home desktop")}, 2000, "desktop", "home desktop"},
+		{"empty strings clear the friendly fields", accounts.UpdateAccountRequest{FriendlyName: new(""), FriendlyDescription: new("")}, 2000, "", ""},
+	}
+	for _, step := range steps {
+		t.Run(step.label, func(t *testing.T) {
+			if err := store.UpdateAccount(pk, step.req); err != nil {
+				t.Fatal(err)
+			}
+			assertUpdated(t, step.maxPinned, step.name, step.description)
+		})
+	}
+
+	// unknown account
+	if err := store.UpdateAccount(types.GeneratePrivateKey().PublicKey(), accounts.UpdateAccountRequest{FriendlyName: new("foo")}); !errors.Is(err, accounts.ErrNotFound) {
+		t.Fatalf("expected %v, got %v", accounts.ErrNotFound, err)
+	}
+
+	// soft-deleted account
+	if err := store.DeleteAccount(proto.Account(pk)); err != nil {
+		t.Fatal(err)
+	} else if err := store.UpdateAccount(pk, accounts.UpdateAccountRequest{FriendlyName: new("foo")}); !errors.Is(err, accounts.ErrNotFound) {
+		t.Fatalf("expected %v, got %v", accounts.ErrNotFound, err)
+	}
+}
+
+func TestAccountsSorting(t *testing.T) {
+	store := initPostgres(t, zaptest.NewLogger(t).Named("postgres"))
+
+	setLastUsed := func(t *testing.T, pk types.PublicKey, lastUsed time.Time) {
+		t.Helper()
+		if _, err := store.pool.Exec(t.Context(), `UPDATE accounts SET last_used = $1 WHERE public_key = $2`, lastUsed, sqlPublicKey(pk)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	assertPage := func(t *testing.T, offset, limit int, expected []types.PublicKey, opts ...accounts.QueryAccountsOpt) {
+		t.Helper()
+		accs, err := store.Accounts(offset, limit, opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make([]types.PublicKey, 0, len(accs))
+		for _, acc := range accs {
+			got = append(got, types.PublicKey(acc.AccountKey))
+		}
+		if !slices.Equal(got, expected) {
+			t.Fatalf("expected %v, got %v", expected, got)
+		}
+	}
+
+	pks := make([]types.PublicKey, 4)
+	for i := range pks {
+		pks[i] = types.GeneratePrivateKey().PublicKey()
+		store.addTestAccount(t, pks[i])
+	}
+
+	// pks[1] and pks[3] tie on last_used
+	now := time.Now().Truncate(time.Microsecond)
+	setLastUsed(t, pks[0], now.Add(-time.Hour))
+	setLastUsed(t, pks[1], now.Add(-3*time.Hour))
+	setLastUsed(t, pks[2], now)
+	setLastUsed(t, pks[3], now.Add(-3*time.Hour))
+
+	// without sorting, accounts are returned in creation order
+	assertPage(t, 0, 10, pks)
+
+	// ascending, ties broken by creation order
+	assertPage(t, 0, 10, []types.PublicKey{pks[1], pks[3], pks[0], pks[2]}, accounts.WithSorting("lastUsed", false))
+
+	// descending, ties still broken by creation order
+	assertPage(t, 0, 10, []types.PublicKey{pks[2], pks[0], pks[1], pks[3]}, accounts.WithSorting("lastUsed", true))
+
+	// pagination respects the sort order
+	assertPage(t, 1, 2, []types.PublicKey{pks[0], pks[1]}, accounts.WithSorting("lastUsed", true))
+
+	// invalid sort field
+	if _, err := store.Accounts(0, 10, accounts.WithSorting("foo", false)); !errors.Is(err, accounts.ErrInvalidSortField) {
+		t.Fatalf("expected %v, got %v", accounts.ErrInvalidSortField, err)
+	}
 }
 
 func TestAddAccount(t *testing.T) {

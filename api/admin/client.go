@@ -172,7 +172,7 @@ func (c *Client) DeleteAccount(ctx context.Context, acc proto.Account) (err erro
 	return
 }
 
-// UpdateAccount updates the max pinned data limit for the given account.
+// UpdateAccount updates the non-nil fields of the given account.
 func (c *Client) UpdateAccount(ctx context.Context, ak types.PublicKey, updates accounts.UpdateAccountRequest) error {
 	return c.c.PATCH(ctx, fmt.Sprintf("/account/%s", ak), updates, nil)
 }

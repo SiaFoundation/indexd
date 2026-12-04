@@ -2,6 +2,7 @@ package accounts
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	proto "go.sia.tech/core/rhp/v4"
@@ -20,12 +21,27 @@ var (
 	// ErrNoQuota is returned when trying to create a connect key without a quota.
 	ErrNoQuota = errors.New("quota is required")
 
+	// ErrInvalidSortField is returned when we don't support sorting by the
+	// requested field.
+	ErrInvalidSortField = errors.New("invalid sort field")
+
+	// ErrInvalidRequest is returned when an account request fails validation.
+	ErrInvalidRequest = errors.New("invalid account request")
+
 	// ErrAccountStorageLimitExceeded is returned when an operation fails due
 	// to the account exceeding its storage limit.  We use the term "app
 	// storage limit" here because from the user's perspective, they will have
 	// one connect key with multiple apps attached, each of which is
 	// actually represented by an account in the database.
 	ErrAccountStorageLimitExceeded = errors.New("app storage limit exceeded")
+)
+
+const (
+	// MaxFriendlyNameSize is the maximum friendly name size in bytes.
+	MaxFriendlyNameSize = 128
+	// MaxFriendlyDescriptionSize is the maximum friendly description size in
+	// bytes.
+	MaxFriendlyDescriptionSize = 1024
 )
 
 type (
@@ -50,10 +66,17 @@ type (
 	// QueryAccountsOptions holds options for querying accounts.
 	QueryAccountsOptions struct {
 		ConnectKey *string
+		Sorting    []AccountSortOpt
 	}
 
 	// QueryAccountsOpt is a functional option for querying accounts.
 	QueryAccountsOpt func(o *QueryAccountsOptions)
+
+	// AccountSortOpt specifies a sorting option for querying accounts.
+	AccountSortOpt struct {
+		Field      string
+		Descending bool
+	}
 )
 
 // WithConnectKey filters the accounts by the connect key they are associated
@@ -61,6 +84,17 @@ type (
 func WithConnectKey(connectKey string) QueryAccountsOpt {
 	return func(opt *QueryAccountsOptions) {
 		opt.ConnectKey = &connectKey
+	}
+}
+
+// WithSorting adds a sorting option to the accounts query. Multiple sorting
+// options can be provided and will be applied in the order they were added.
+func WithSorting(field string, descending bool) QueryAccountsOpt {
+	return func(opt *QueryAccountsOptions) {
+		opt.Sorting = append(opt.Sorting, AccountSortOpt{
+			Field:      field,
+			Descending: descending,
+		})
 	}
 }
 
@@ -76,6 +110,8 @@ type (
 		PinnedData           uint64        `json:"pinnedData"`
 		PinnedSize           uint64        `json:"pinnedSize"`
 		App                  AppMeta       `json:"app"`
+		FriendlyName         string        `json:"friendlyName"`
+		FriendlyDescription  string        `json:"friendlyDescription"`
 		LastUsed             time.Time     `json:"lastUsed"`
 	}
 
@@ -105,9 +141,15 @@ type (
 	}
 
 	// UpdateAccountRequest is the request body for the
-	// [PUT] /account/:accountkey/limit endpoint.
+	// [PATCH] /account/:accountkey endpoint. Only non-nil fields are updated.
+	//
+	// FriendlyName and FriendlyDescription are admin-assigned labels, separate
+	// from the app-provided [AppMeta], for telling similar accounts apart. An
+	// empty string clears them.
 	UpdateAccountRequest struct {
-		MaxPinnedData *uint64 `json:"maxPinnedData"`
+		MaxPinnedData       *uint64 `json:"maxPinnedData"`
+		FriendlyName        *string `json:"friendlyName"`
+		FriendlyDescription *string `json:"friendlyDescription"`
 	}
 
 	// QuotaFundInfo contains funding info for a quota. Active is the number
@@ -120,3 +162,14 @@ type (
 		FullStorage     uint64
 	}
 )
+
+// Validate checks that the update request's fields are within bounds.
+func (r UpdateAccountRequest) Validate() error {
+	switch {
+	case r.FriendlyName != nil && len(*r.FriendlyName) > MaxFriendlyNameSize:
+		return fmt.Errorf("%w: friendly name exceeds %d bytes", ErrInvalidRequest, MaxFriendlyNameSize)
+	case r.FriendlyDescription != nil && len(*r.FriendlyDescription) > MaxFriendlyDescriptionSize:
+		return fmt.Errorf("%w: friendly description exceeds %d bytes", ErrInvalidRequest, MaxFriendlyDescriptionSize)
+	}
+	return nil
+}

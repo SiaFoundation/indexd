@@ -755,6 +755,13 @@ FOR EACH STATEMENT EXECUTE FUNCTION space_objects_maintain_totals();`)
 	},
 	func(ctx context.Context, tx *txn, log *zap.Logger) error {
 		_, err := tx.Exec(ctx, `
+ALTER TABLE accounts
+	ADD COLUMN friendly_name TEXT NOT NULL DEFAULT '' CHECK (OCTET_LENGTH(friendly_name) <= 128),
+	ADD COLUMN friendly_description TEXT NOT NULL DEFAULT '' CHECK (OCTET_LENGTH(friendly_description) <= 1024);`)
+		return err
+	},
+	func(ctx context.Context, tx *txn, log *zap.Logger) error {
+		_, err := tx.Exec(ctx, `
 -- backfill every root on existing maps once, the constant default avoids
 -- rewriting the table
 ALTER TABLE contract_sectors_map ADD COLUMN prune_backfill_end BIGINT NOT NULL DEFAULT 9223372036854775807; -- max BIGINT

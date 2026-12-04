@@ -740,13 +740,23 @@ func (a *admin) handleGETAccounts(jc jape.Context) {
 	if !ok {
 		return
 	}
+	sorts, ok := api.ParseSortOptions(jc)
+	if !ok {
+		return
+	}
 	var opts []accounts.QueryAccountsOpt
 	if connectKey := jc.Request.FormValue("connectkey"); connectKey != "" {
 		opts = append(opts, accounts.WithConnectKey(connectKey))
 	}
+	for _, sort := range sorts {
+		opts = append(opts, accounts.WithSorting(sort.Field, sort.Descending))
+	}
 
 	accs, err := a.accounts.Accounts(jc.Request.Context(), offset, limit, opts...)
-	if errors.Is(err, accounts.ErrKeyNotFound) {
+	if errors.Is(err, accounts.ErrInvalidSortField) {
+		jc.Error(err, http.StatusBadRequest)
+		return
+	} else if errors.Is(err, accounts.ErrKeyNotFound) {
 		// cast needed or empty response will be written
 		jc.Encode([]accounts.Account(nil))
 		return
@@ -802,10 +812,13 @@ func (a *admin) handlePATCHAccount(jc jape.Context) {
 		return
 	}
 	err := a.accounts.UpdateAccount(jc.Request.Context(), ak, req)
-	if errors.Is(err, accounts.ErrNotFound) {
+	if errors.Is(err, accounts.ErrInvalidRequest) {
+		jc.Error(err, http.StatusBadRequest)
+		return
+	} else if errors.Is(err, accounts.ErrNotFound) {
 		jc.Error(err, http.StatusNotFound)
 		return
-	} else if jc.Check("failed to update max pinned data", err) != nil {
+	} else if jc.Check("failed to update account", err) != nil {
 		return
 	}
 }

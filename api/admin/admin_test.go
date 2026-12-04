@@ -593,6 +593,119 @@ func TestUpdateAccountMaxPinnedData(t *testing.T) {
 	}
 }
 
+func TestUpdateAccountFriendlyFields(t *testing.T) {
+	c := testutils.NewConsensusNode(t, zap.NewNop())
+	indexer := testutils.NewIndexer(t, c, zap.NewNop())
+	adminClient := indexer.Admin
+
+	appKey := types.GeneratePrivateKey().PublicKey()
+	indexer.Store().AddTestAccount(t, appKey)
+
+	assertFriendly := func(name, description string) {
+		t.Helper()
+		acc, err := adminClient.Account(t.Context(), appKey)
+		if err != nil {
+			t.Fatal(err)
+		} else if acc.FriendlyName != name {
+			t.Fatalf("expected friendly name %q, got %q", name, acc.FriendlyName)
+		} else if acc.FriendlyDescription != description {
+			t.Fatalf("expected friendly description %q, got %q", description, acc.FriendlyDescription)
+		}
+
+		accs, err := adminClient.Accounts(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		} else if len(accs) != 1 {
+			t.Fatalf("expected 1 account, got %d", len(accs))
+		} else if accs[0].FriendlyName != name || accs[0].FriendlyDescription != description {
+			t.Fatalf("expected friendly name %q and description %q, got %q and %q", name, description, accs[0].FriendlyName, accs[0].FriendlyDescription)
+		}
+	}
+
+	assertErr := func(got, expected error) {
+		t.Helper()
+		if got == nil || !strings.Contains(got.Error(), expected.Error()) {
+			t.Fatalf("expected error %v, got %v", expected, got)
+		}
+	}
+
+	update := func(req accounts.UpdateAccountRequest) error {
+		return adminClient.UpdateAccount(t.Context(), appKey, req)
+	}
+
+	assertFriendly("", "")
+
+	// set both fields
+	if err := update(accounts.UpdateAccountRequest{FriendlyName: new("laptop"), FriendlyDescription: new("work laptop")}); err != nil {
+		t.Fatal(err)
+	}
+	assertFriendly("laptop", "work laptop")
+
+	// values at the limit are accepted
+	maxName := strings.Repeat("n", accounts.MaxFriendlyNameSize)
+	maxDescription := strings.Repeat("d", accounts.MaxFriendlyDescriptionSize)
+	if err := update(accounts.UpdateAccountRequest{FriendlyName: new(maxName), FriendlyDescription: new(maxDescription)}); err != nil {
+		t.Fatal(err)
+	}
+	assertFriendly(maxName, maxDescription)
+
+	// values over the limit are rejected and nothing is changed
+	assertErr(update(accounts.UpdateAccountRequest{FriendlyName: new(maxName + "n")}), accounts.ErrInvalidRequest)
+	assertErr(update(accounts.UpdateAccountRequest{FriendlyName: new("foo"), FriendlyDescription: new(maxDescription + "d")}), accounts.ErrInvalidRequest)
+	assertFriendly(maxName, maxDescription)
+
+	// empty strings clear the fields
+	if err := update(accounts.UpdateAccountRequest{FriendlyName: new(""), FriendlyDescription: new("")}); err != nil {
+		t.Fatal(err)
+	}
+	assertFriendly("", "")
+}
+
+func TestAccountsSortAPI(t *testing.T) {
+	c := testutils.NewConsensusNode(t, zap.NewNop())
+	indexer := testutils.NewIndexer(t, c, zap.NewNop())
+	adminClient := indexer.Admin
+
+	// last_used increases with creation order
+	var pks []types.PublicKey
+	for range 3 {
+		pk := types.GeneratePrivateKey().PublicKey()
+		indexer.Store().AddTestAccount(t, pk)
+		pks = append(pks, pk)
+	}
+
+	assertOrder := func(expected []types.PublicKey, opts ...api.URLQueryParameterOption) {
+		t.Helper()
+		accs, err := adminClient.Accounts(t.Context(), opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make([]types.PublicKey, 0, len(accs))
+		for _, acc := range accs {
+			got = append(got, types.PublicKey(acc.AccountKey))
+		}
+		if !slices.Equal(got, expected) {
+			t.Fatalf("expected %v, got %v", expected, got)
+		}
+	}
+
+	assertErr := func(got, expected error) {
+		t.Helper()
+		if got == nil || !strings.Contains(got.Error(), expected.Error()) {
+			t.Fatalf("expected error %v, got %v", expected, got)
+		}
+	}
+
+	assertOrder(pks, admin.WithAccountSort("lastUsed", false))
+	assertOrder([]types.PublicKey{pks[2], pks[1], pks[0]}, admin.WithAccountSort("lastUsed", true))
+
+	_, err := adminClient.Accounts(t.Context(), func(q url.Values) { q.Add("sortby", "lastUsed") })
+	assertErr(err, api.ErrMissingSortPair)
+
+	_, err = adminClient.Accounts(t.Context(), admin.WithAccountSort("foo", false))
+	assertErr(err, accounts.ErrInvalidSortField)
+}
+
 func TestAlertsAPI(t *testing.T) {
 	c := testutils.NewConsensusNode(t, zap.NewNop())
 	indexer := testutils.NewIndexer(t, c, zap.NewNop())
