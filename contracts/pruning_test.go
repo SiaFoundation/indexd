@@ -524,3 +524,66 @@ func TestPruneContractRevisedBetweenBatches(t *testing.T) {
 		}
 	}
 }
+
+// TestPruneContractBackfill asserts the backfill trashes the roots of an
+// existing contract that aren't pinned to it and the next pass prunes them.
+func TestPruneContractBackfill(t *testing.T) {
+	store := newTestStore(t)
+	hmMock := newHostManagerMock(store)
+	cmMock := newChainManagerMock()
+
+	h := goodHost(1)
+	hk := h.PublicKey
+	store.addTestHost(t, h)
+	hmMock.settings[hk] = h.Settings
+
+	fcid := store.addTestContract(t, hk, true, types.FileContractID{1})
+	store.setRevisionRemainingAllowance(t, fcid, types.Siacoins(1))
+
+	// r1 and r4 are pinned, r3 is unpinned on the host and r2 and r5 are
+	// orphans that predate the trash
+	r1, r2, r3, r4, r5 := types.Hash256{1}, types.Hash256{2}, types.Hash256{3}, types.Hash256{4}, types.Hash256{5}
+	store.addPinnedSectors(t, hk, fcid, []types.Hash256{r1, r4})
+	store.addUnpinnedSectors(t, hk, []types.Hash256{r3})
+
+	mock := newClientMock()
+	hMock := mock.host(hk)
+	hMock.sectorRoots[fcid] = []types.Hash256{r1, r2, r3, r4, r5, r2}
+	store.setContractSize(t, fcid, proto.SectorSize*6)
+	store.setRevisionFilesize(t, fcid, proto.SectorSize*6)
+
+	if _, err := store.Exec(t.Context(), `UPDATE contract_sectors_map SET prune_backfill_end = 9223372036854775807`); err != nil {
+		t.Fatal(err)
+	}
+	store.scheduleContractsForPruning(t)
+
+	rev := contracts.NewRevisionManager(mock, cmMock, store, 1, zaptest.NewLogger(t))
+	cm := contracts.NewTestContractManager(types.PublicKey{}, nil, nil, cmMock, store, mock, nil, rev, contracts.NewContractLocker(), hmMock, nil, nil, contracts.WithSectorRootsBatchSize(4))
+
+	// the backfill only trashes the roots that aren't pinned to the contract
+	if err := cm.PerformContractPruningOnHost(context.Background(), h, zap.NewNop()); err != nil {
+		t.Fatal(err)
+	} else if len(hMock.freeSectorsCalls) != 0 {
+		t.Fatalf("expected no FreeSectors calls, got %d", len(hMock.freeSectorsCalls))
+	} else if end, err := store.PruneBackfillEnd(fcid); err != nil {
+		t.Fatal(err)
+	} else if end != 0 {
+		t.Fatalf("expected the backfill to be done, got end %d", end)
+	} else if stats, err := store.SectorStats(); err != nil {
+		t.Fatal(err)
+	} else if stats.Trashed != 3 {
+		t.Fatalf("expected 3 trashed sectors, got %d", stats.Trashed)
+	}
+
+	// the backfill reschedules the contract right away and the next pass
+	// prunes the orphans, r3 stays trashed until it is pinned
+	if err := cm.PerformContractPruningOnHost(context.Background(), h, zap.NewNop()); err != nil {
+		t.Fatal(err)
+	} else if remaining := hMock.sectorRoots[fcid]; len(remaining) != 3 || !slices.Contains(remaining, r1) || !slices.Contains(remaining, r3) || !slices.Contains(remaining, r4) {
+		t.Fatalf("expected remaining roots r1, r3 and r4, got %v", remaining)
+	} else if stats, err := store.SectorStats(); err != nil {
+		t.Fatal(err)
+	} else if stats.Trashed != 1 {
+		t.Fatalf("expected 1 trashed sector, got %d", stats.Trashed)
+	}
+}

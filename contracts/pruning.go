@@ -29,14 +29,6 @@ const (
 	dbRootsBatchSize = 10000
 )
 
-// pruneState is shared by all batches of a single pruning pass.
-type pruneState struct {
-	// trash maps trashed roots to their IDs, removed roots stay trashed.
-	trash map[types.Hash256]int64
-	// backfill makes every root a candidate, not just the trashed ones.
-	backfill bool
-}
-
 func (cm *ContractManager) performContractPruning(ctx context.Context, log *zap.Logger) error {
 	start := time.Now()
 
@@ -142,35 +134,36 @@ func (cm *ContractManager) pruneContract(ctx context.Context, contractID types.F
 	backfillEnd, err := cm.store.PruneBackfillEnd(contractID)
 	if err != nil {
 		return 0, false, fmt.Errorf("failed to fetch prune backfill progress: %w", err)
+	} else if backfillEnd > 0 {
+		if err := cm.backfillContractTrash(ctx, contractID, backfillEnd); errors.Is(err, ErrContractRenewed) {
+			return 0, false, nil
+		} else if err != nil {
+			return 0, false, err
+		}
+		// prune the backfilled trash right away
+		return 0, true, nil
 	}
 
-	state := &pruneState{backfill: backfillEnd > 0}
-	start := uint64(math.MaxUint64)
-	var more bool
-	if state.backfill {
-		// resume the backfill, the roots below its end never move since
-		// FreeSectors only fills holes from the tail
-		start = backfillEnd
-	} else {
-		state.trash, err = cm.store.ContractSectorTrash(contractID, pruneTrashLimit+1)
-		if err != nil {
-			return 0, false, fmt.Errorf("failed to fetch contract sector trash: %w", err)
-		} else if len(state.trash) == 0 {
-			return 0, false, nil
-		} else if more = len(state.trash) > pruneTrashLimit; more {
-			// leave one entry to the next pass
-			for root := range state.trash {
-				delete(state.trash, root)
-				break
-			}
+	trash, err := cm.store.ContractSectorTrash(contractID, pruneTrashLimit+1)
+	if err != nil {
+		return 0, false, fmt.Errorf("failed to fetch contract sector trash: %w", err)
+	} else if len(trash) == 0 {
+		return 0, false, nil
+	}
+	more := len(trash) > pruneTrashLimit
+	if more {
+		// leave one entry to the next pass
+		for root := range trash {
+			delete(trash, root)
+			break
 		}
 	}
 
 	// walk backwards, FreeSectors fills holes from the tail with roots that
 	// were checked already
 	var pruned int
-	for end := start; end > 0; {
-		n, next, err := cm.pruneContractBatch(ctx, contractID, end, state)
+	for end := uint64(math.MaxUint64); end > 0; {
+		n, next, err := cm.pruneContractBatch(ctx, contractID, end, trash)
 		pruned += n
 		if errors.Is(err, ErrContractRenewed) {
 			// the renewed contract inherits the trash, don't clear it after a
@@ -180,53 +173,61 @@ func (cm *ContractManager) pruneContract(ctx context.Context, contractID types.F
 			return pruned, false, err
 		}
 		end = next
-
-		// renewals keep root indices, so the progress stays valid
-		if state.backfill {
-			if err := cm.store.UpdatePruneBackfillEnd(contractID, next); err != nil {
-				return pruned, false, fmt.Errorf("failed to update prune backfill progress: %w", err)
-			}
-		}
-	}
-	if state.backfill {
-		return pruned, true, nil
 	}
 
 	// a full scan also clears trashed roots that are gone from the host
-	if len(state.trash) > 0 {
-		if err := cm.store.ClearSectorTrash(slices.Collect(maps.Values(state.trash))); err != nil {
+	if len(trash) > 0 {
+		if err := cm.store.ClearSectorTrash(slices.Collect(maps.Values(trash))); err != nil {
 			return pruned, false, fmt.Errorf("failed to clear contract trash: %w", err)
 		}
 	}
 	return pruned, more, nil
 }
 
-// pruneContractBatch locks the contract for one batch ending at or before end.
-// It returns the exclusive end of the next batch.
-func (cm *ContractManager) pruneContractBatch(ctx context.Context, contractID types.FileContractID, end uint64, state *pruneState) (int, uint64, error) {
-	lc, unlock, err := cm.cl.LockContract(ctx, contractID)
-	if err != nil {
-		return 0, 0, fmt.Errorf("failed to lock contract: %w", err)
+// backfillContractTrash trashes the roots of a contract that predates the
+// sector trash, except the ones pinned to it. Pruning skips the contract until
+// the backfill is done, so the root indices don't move.
+func (cm *ContractManager) backfillContractTrash(ctx context.Context, contractID types.FileContractID, end uint64) error {
+	batchSize := min(cm.sectorRootsBatchSize, backfillRootsBatchSize)
+	for end > 0 {
+		offset, roots, err := func() (uint64, []types.Hash256, error) {
+			lc, unlock, err := cm.cl.LockContract(ctx, contractID)
+			if err != nil {
+				return 0, nil, fmt.Errorf("failed to lock contract: %w", err)
+			}
+			defer unlock()
+			offset, roots, _, err := cm.fetchContractRoots(ctx, lc, end, batchSize)
+			return offset, roots, err
+		}()
+		if err != nil {
+			return err
+		}
+		for batch := range slices.Chunk(roots, dbRootsBatchSize) {
+			if err := cm.store.AddSectorTrash(contractID, batch); err != nil {
+				return fmt.Errorf("failed to backfill contract trash: %w", err)
+			}
+		}
+		// renewals keep root indices, so the progress stays valid
+		if err := cm.store.UpdatePruneBackfillEnd(contractID, offset); err != nil {
+			return fmt.Errorf("failed to update prune backfill progress: %w", err)
+		}
+		end = offset
 	}
-	defer unlock()
+	return nil
+}
 
-	batchSize := cm.sectorRootsBatchSize
-	if state.backfill {
-		batchSize = min(batchSize, backfillRootsBatchSize)
-	}
-
-	var offset, length, filesize uint64
-	var merkleRoot types.Hash256
-	var roots []types.Hash256
+// fetchContractRoots fetches the batch of roots ending at or before end. It
+// returns the batch's offset and the revision the roots belong to.
+func (cm *ContractManager) fetchContractRoots(ctx context.Context, lc *LockedContract, end, batchSize uint64) (offset uint64, roots []types.Hash256, fc types.V2FileContract, err error) {
+	var length uint64
 	err = cm.rev.WithRevision(ctx, lc, func(rev rhp.ContractRevision) (rhp.ContractRevision, proto.Usage, error) {
-		filesize = rev.Revision.Filesize
-		batchEnd := min(end, filesize/proto.SectorSize)
+		fc = rev.Revision
+		batchEnd := min(end, fc.Filesize/proto.SectorSize)
 		length = min(batchSize, batchEnd)
 		offset = batchEnd - length
 		if length == 0 {
 			return rev, proto.Usage{}, nil
 		}
-		merkleRoot = rev.Revision.FileMerkleRoot
 		res, err := cm.client.SectorRoots(ctx, cm.signer, cm.chain, rev, offset, length)
 		if err != nil {
 			return rhp.ContractRevision{}, proto.Usage{}, err
@@ -236,23 +237,36 @@ func (cm *ContractManager) pruneContractBatch(ctx context.Context, contractID ty
 		return rev, res.Usage, nil
 	})
 	if err != nil {
-		return 0, 0, fmt.Errorf("failed to fetch contract sectors: %w", err)
+		return 0, nil, types.V2FileContract{}, fmt.Errorf("failed to fetch contract sectors: %w", err)
+	} else if uint64(len(roots)) != length {
+		return 0, nil, types.V2FileContract{}, fmt.Errorf("expected %d contract roots, got %d", length, len(roots))
 	}
+	return offset, roots, fc, nil
+}
 
-	if uint64(len(roots)) != length {
-		return 0, 0, fmt.Errorf("expected %d contract roots, got %d", length, len(roots))
+// pruneContractBatch locks the contract for one batch ending at or before end
+// and prunes its trashed roots. It returns the exclusive end of the next batch.
+func (cm *ContractManager) pruneContractBatch(ctx context.Context, contractID types.FileContractID, end uint64, trash map[types.Hash256]int64) (int, uint64, error) {
+	lc, unlock, err := cm.cl.LockContract(ctx, contractID)
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to lock contract: %w", err)
+	}
+	defer unlock()
+
+	offset, roots, fc, err := cm.fetchContractRoots(ctx, lc, end, cm.sectorRootsBatchSize)
+	if err != nil {
+		return 0, 0, err
 	}
 
 	// a root can occupy several indices but is only checked once
 	candidates := make(map[types.Hash256]struct{})
 	for _, root := range roots {
-		if _, trashed := state.trash[root]; trashed || state.backfill {
+		if _, trashed := trash[root]; trashed {
 			candidates[root] = struct{}{}
 		}
 	}
 
 	prunable := make(map[types.Hash256]struct{})
-	var unpinned []types.Hash256
 	for batch := range slices.Chunk(slices.Collect(maps.Keys(candidates)), dbRootsBatchSize) {
 		prunableRoots, unpinnedRoots, err := cm.store.ClassifyContractRoots(contractID, batch)
 		if err != nil {
@@ -263,14 +277,7 @@ func (cm *ContractManager) pruneContractBatch(ctx context.Context, contractID ty
 		}
 		// unpinned roots stay trashed until they are pinned again
 		for _, root := range unpinnedRoots {
-			delete(state.trash, root)
-		}
-		unpinned = append(unpinned, unpinnedRoots...)
-	}
-	if state.backfill && len(unpinned) > 0 {
-		// backfilled roots usually have no trash entry yet
-		if err := cm.store.AddSectorTrash(contractID, unpinned); err != nil {
-			return 0, 0, fmt.Errorf("failed to trash unpinned roots: %w", err)
+			delete(trash, root)
 		}
 	}
 
@@ -287,7 +294,7 @@ func (cm *ContractManager) pruneContractBatch(ctx context.Context, contractID ty
 	err = cm.rev.WithRevision(ctx, lc, func(rev rhp.ContractRevision) (rhp.ContractRevision, proto.Usage, error) {
 		// WithRevision may retry after a sync, the indices are only valid for
 		// the fetched roots
-		if rev.Revision.FileMerkleRoot != merkleRoot || rev.Revision.Filesize != filesize {
+		if rev.Revision.FileMerkleRoot != fc.FileMerkleRoot || rev.Revision.Filesize != fc.Filesize {
 			return rhp.ContractRevision{}, proto.Usage{}, errors.New("contract roots changed during pruning")
 		}
 		res, err := cm.client.FreeSectors(ctx, cm.signer, cm.chain, rev, indices)

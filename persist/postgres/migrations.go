@@ -784,7 +784,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
--- skipped when the caller records the trash or deletes its contract sectors map
+-- skipped when the contract sectors map is deleted in the same transaction
 CREATE TRIGGER sectors_maintain_trash_update
 AFTER UPDATE OF contract_sectors_map_id ON sectors FOR EACH ROW
 WHEN (OLD.contract_sectors_map_id IS NOT NULL

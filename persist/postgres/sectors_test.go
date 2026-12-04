@@ -2005,10 +2005,13 @@ func TestPinSectors(t *testing.T) {
 		t.Fatal("PinSectors should not overwrite a migrated sector's host")
 	}
 
-	// pin a root that no longer exists and a copy of a pinned root, only the
-	// missing root is trashed
+	// trash and pin a root that no longer exists and a copy of a pinned root
+	// like pinning does, only the missing root stays trashed
 	missing := types.Hash256{5}
-	if err := store.PinSectors(contractID1, []types.Hash256{missing, missing, {3}}); err != nil {
+	appended := []types.Hash256{missing, missing, {3}}
+	if err := store.AddSectorTrash(contractID1, appended); err != nil {
+		t.Fatal(err)
+	} else if err := store.PinSectors(contractID1, appended); err != nil {
 		t.Fatal(err)
 	} else if trash, err := store.ContractSectorTrash(contractID1, 100); err != nil {
 		t.Fatal(err)

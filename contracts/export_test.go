@@ -93,7 +93,7 @@ func (cm *ContractManager) PerformSectorPinningOnHost(ctx context.Context, host 
 }
 
 func (cm *ContractManager) PruneContractBatch(ctx context.Context, contractID types.FileContractID, end uint64, trash map[types.Hash256]int64) (int, uint64, error) {
-	return cm.pruneContractBatch(ctx, contractID, end, &pruneState{trash: trash})
+	return cm.pruneContractBatch(ctx, contractID, end, trash)
 }
 
 func (cm *ContractManager) PerformContractPruningOnHost(ctx context.Context, host hosts.Host, log *zap.Logger) error {
