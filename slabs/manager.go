@@ -149,7 +149,7 @@ type (
 		SharedObject(key types.Hash256) (SharedObject, error)
 
 		// Blocklist methods
-		BlockObject(objectKey types.Hash256, reason string) error
+		BlockObject(objectKey types.Hash256, reason string, preserveUntil *time.Time) error
 		UnblockObject(objectKey types.Hash256) error
 		BlockedObject(objectKey types.Hash256) (BlockedObject, error)
 		BlockedObjects(offset, limit int) ([]BlockedObject, error)

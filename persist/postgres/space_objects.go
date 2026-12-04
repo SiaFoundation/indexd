@@ -85,24 +85,33 @@ func (s *Store) PinSpaceObject(account proto.Account, key types.PublicKey, obj s
 }
 
 // DeleteSpaceObject removes an object from a space and releases storage no longer
-// used by the owner's objects. Account must have delete permission.
+// used by the owner's objects. Account must have delete permission. An object
+// under a preservation hold is not removed and slabs.ErrObjectHeld is returned.
 func (s *Store) DeleteSpaceObject(account proto.Account, key types.PublicKey, objectKey types.Hash256) error {
 	return s.transaction(func(ctx context.Context, tx *txn) error {
 		id, ownerID, _, err := spaceAccess(ctx, tx, account, key, spaces.Delete, false)
 		if err != nil {
 			return err
 		}
-		return s.deleteSpaceObject(ctx, tx, id, ownerID, objectKey)
+		return s.deleteSpaceObject(ctx, tx, id, ownerID, objectKey, false)
 	})
 }
 
-func (s *Store) deleteSpaceObject(ctx context.Context, tx *txn, id, ownerID int64, objectKey types.Hash256) error {
+// deleteSpaceObject removes an object from the space. Held objects return
+// slabs.ErrObjectHeld unless ignoreHold is set.
+func (s *Store) deleteSpaceObject(ctx context.Context, tx *txn, id, ownerID int64, objectKey types.Hash256, ignoreHold bool) error {
 	var objectID int64
 	err := tx.QueryRow(ctx, `SELECT id FROM space_objects WHERE space_id = $1 AND object_key = $2 FOR UPDATE`, id, sqlHash256(objectKey)).Scan(&objectID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return slabs.ErrObjectNotFound
 	} else if err != nil {
 		return err
+	}
+	held, err := objectHeld(ctx, tx, objectKey)
+	if err != nil {
+		return err
+	} else if held && !ignoreHold {
+		return slabs.ErrObjectHeld
 	}
 	slabIDs, err := spaceSlabIDs(ctx, tx, id, &objectID)
 	if err != nil {
@@ -115,17 +124,31 @@ func (s *Store) deleteSpaceObject(ctx context.Context, tx *txn, id, ownerID int6
 	if _, err := tx.Exec(ctx, `UPDATE space_object_events SET was_deleted = TRUE, updated_at = NULL
  WHERE space_id = $1 AND object_key = $2`, id, sqlHash256(objectKey)); err != nil {
 		return err
+	} else if err := s.unpinSpaceSlabs(ctx, tx, id, ownerID, slabIDs); err != nil {
+		return err
+	} else if held {
+		return resumePruning(ctx, tx, ownerID)
 	}
-	return s.unpinSpaceSlabs(ctx, tx, id, ownerID, slabIDs)
+	return nil
 }
 
 // DeleteSpace removes a space, its objects, memberships, and invitations.
-// Only the owner may delete it.
+// Only the owner may delete it. A space containing an object under a
+// preservation hold is not removed and slabs.ErrObjectHeld is returned.
 func (s *Store) DeleteSpace(account proto.Account, key types.PublicKey) error {
 	return s.transaction(func(ctx context.Context, tx *txn) error {
 		id, ownerID, _, err := spaceAccess(ctx, tx, account, key, spaces.Owner, false)
 		if err != nil {
 			return err
+		}
+		// lock the objects before checking for holds
+		var held bool
+		if _, err := tx.Exec(ctx, `SELECT id FROM space_objects WHERE space_id = $1 ORDER BY id FOR UPDATE`, id); err != nil {
+			return err
+		} else if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM space_objects o WHERE o.space_id = $1 AND `+sqlObjectHeld("o.object_key")+`)`, id).Scan(&held); err != nil {
+			return err
+		} else if held {
+			return slabs.ErrObjectHeld
 		}
 		slabIDs, err := spaceSlabIDs(ctx, tx, id, nil)
 		if err != nil {

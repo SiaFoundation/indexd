@@ -236,6 +236,8 @@ paths:
           description: Object deleted successfully
         "404":
           description: Object not found
+        "451":
+          description: The object is under a preservation hold
   /objects/{key}/slabs:
     get:
       tags:
@@ -454,6 +456,8 @@ paths:
           description: Insufficient space permission
         "404":
           description: Space not found
+        "451":
+          description: The space contains an object under a preservation hold
   /account/spaces/invitations:
     get:
       tags:
@@ -928,6 +932,8 @@ paths:
           description: Insufficient space permission
         "404":
           description: Space or object not found
+        "451":
+          description: The object is under a preservation hold
   /spaces/{key}/objects/{objectkey}/slabs:
     parameters:
       - name: key

@@ -144,7 +144,7 @@ type (
 		PruneSlabs(ctx context.Context, account proto.Account, cutoff time.Time) error
 		SectorStats() (slabs.SectorsStats, error)
 
-		BlockObject(ctx context.Context, objectKey types.Hash256, reason string) error
+		BlockObject(ctx context.Context, objectKey types.Hash256, reason string, preserveUntil *time.Time) error
 		UnblockObject(ctx context.Context, objectKey types.Hash256) error
 		BlockedObject(ctx context.Context, objectKey types.Hash256) (slabs.BlockedObject, error)
 		BlockedObjects(ctx context.Context, offset, limit int) ([]slabs.BlockedObject, error)
@@ -1273,7 +1273,7 @@ func (a *admin) handlePUTObjectsBlocklist(jc jape.Context) {
 	if jc.Decode(&req) != nil {
 		return
 	}
-	if jc.Check("failed to add object to blocklist", a.slabs.BlockObject(jc.Request.Context(), objectKey, req.Reason)) != nil {
+	if jc.Check("failed to add object to blocklist", a.slabs.BlockObject(jc.Request.Context(), objectKey, req.Reason, req.PreserveUntil)) != nil {
 		return
 	}
 	jc.Encode(nil)

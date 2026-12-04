@@ -937,6 +937,12 @@ components:
           type: string
           format: date-time
           description: When the object was blocked
+        preserveUntil:
+          type: string
+          format: date-time
+          description: >
+            End of the object's preservation hold. Until then, accounts that
+            pinned the object can not delete it. Omitted if there is no hold.
 
     ObjectAccount:
       type: object
