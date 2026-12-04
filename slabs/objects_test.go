@@ -1,8 +1,10 @@
 package slabs
 
 import (
+	"encoding/binary"
 	"errors"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -82,29 +84,68 @@ func TestSealedObjectSize(t *testing.T) {
 	}
 }
 
+func TestPinObjectRequestValidateSize(t *testing.T) {
+	sk := types.GeneratePrivateKey()
+	for _, tt := range []struct {
+		name string
+		size uint64
+	}{
+		{"below", MaxObjectSize - 1},
+		{"at", MaxObjectSize},
+		{"above", MaxObjectSize + 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req := PinObjectRequest{EncryptedDataKey: make([]byte, EncryptionKeySize)}
+			for remaining := tt.size; remaining > 0; {
+				slab := ObjectSlab{Length: uint32(min(remaining, math.MaxInt32))}
+				binary.LittleEndian.PutUint64(slab.ID[:], uint64(len(req.Slabs)+1))
+				req.Slabs = append(req.Slabs, slab)
+				remaining -= uint64(slab.Length)
+			}
+			req.ID = v2PinnedObjectID(slices.Values(req.Slabs))
+			req.Sign(sk)
+			err := req.Validate(sk.PublicKey())
+			if tt.size > MaxObjectSize {
+				if !errors.Is(err, ErrObjectSizeLimitExceeded) || !errors.Is(err, ErrInvalidObjectRequest) {
+					t.Fatalf("expected object size limit error, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestPinObjectRequestValidateIntegerBounds(t *testing.T) {
+	sk := types.GeneratePrivateKey()
 	req := PinObjectRequest{
 		EncryptedDataKey: frand.Bytes(72),
 		Slabs:            []ObjectSlab{{ID: SlabID{1}, Offset: math.MaxInt32, Length: math.MaxInt32}},
 	}
-	req.ID = pinnedObjectID(req.Slabs)
-	if err := req.Validate(); err != nil {
+	req.ID = pinnedObjectID(slices.Values(req.Slabs))
+	req.DataSignature = sk.SignHash(req.DataSigHash())
+	req.MetadataSignature = sk.SignHash(req.MetaSigHash())
+	if err := req.Validate(sk.PublicKey()); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestPinObjectRequestValidateDuplicateSlabs(t *testing.T) {
+	sk := types.GeneratePrivateKey()
 	req := PinObjectRequest{
 		EncryptedDataKey: frand.Bytes(72),
 		Slabs:            []ObjectSlab{{ID: SlabID{1}, Length: 1}, {ID: SlabID{1}, Offset: 1, Length: 1}},
 	}
-	req.ID = pinnedObjectID(req.Slabs)
-	if err := req.Validate(); !errors.Is(err, ErrObjectDuplicateSlab) {
+	req.ID = pinnedObjectID(slices.Values(req.Slabs))
+	req.DataSignature = sk.SignHash(req.DataSigHash())
+	req.MetadataSignature = sk.SignHash(req.MetaSigHash())
+	if err := req.Validate(sk.PublicKey()); !errors.Is(err, ErrObjectDuplicateSlab) {
 		t.Fatalf("expected %v, got %v", ErrObjectDuplicateSlab, err)
 	}
 }
 
 func TestPinObjectRequestValidateOpaqueFields(t *testing.T) {
+	sk := types.GeneratePrivateKey()
 	obj := SealedObject{
 		EncryptedMetadata: []byte("opaque metadata"),
 		Slabs:             []SlabSlice{{EncryptionKey: frand.Entropy256(), MinShards: 1, Length: 1}},
@@ -124,7 +165,9 @@ func TestPinObjectRequestValidateOpaqueFields(t *testing.T) {
 	} {
 		req.EncryptedDataKey = frand.Bytes(tt.dataKeySize)
 		req.EncryptedMetadataKey = frand.Bytes(tt.metadataKeySize)
-		err := req.Validate()
+		req.DataSignature = sk.SignHash(req.DataSigHash())
+		req.MetadataSignature = sk.SignHash(req.MetaSigHash())
+		err := req.Validate(sk.PublicKey())
 		if tt.valid && err != nil || !tt.valid && !errors.Is(err, ErrInvalidObjectRequest) {
 			t.Fatalf("key lengths %d/%d: valid=%v, got %v", tt.dataKeySize, tt.metadataKeySize, tt.valid, err)
 		}
