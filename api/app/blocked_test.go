@@ -2,11 +2,13 @@ package app_test
 
 import (
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	proto "go.sia.tech/core/rhp/v4"
+	"go.sia.tech/core/types"
 	"go.sia.tech/indexd/client/v2"
 	"go.sia.tech/indexd/hosts"
 	"go.sia.tech/indexd/sharing"
@@ -135,9 +137,29 @@ func TestBlockedObjects(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// admins see the same slabs as the owner
+	before, err := appClient.ObjectSlabs(ctx, sk, blockedObj.ID(), 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertBlockedSlabsErr := func(key types.Hash256, want error) {
+		t.Helper()
+		if _, err := adminClient.ObjectBlocklistSlabs(ctx, key); err == nil || !strings.Contains(err.Error(), want.Error()) {
+			t.Fatalf("expected %v, got %v", want, err)
+		}
+	}
+	assertBlockedSlabsErr(blockedObj.ID(), slabs.ErrObjectNotBlocked)
+
 	if err := adminClient.ObjectBlocklistAdd(ctx, blockedObj.ID(), "dmca-1"); err != nil {
 		t.Fatal(err)
 	}
+
+	if got, err := adminClient.ObjectBlocklistSlabs(ctx, blockedObj.ID()); err != nil {
+		t.Fatal(err)
+	} else if !reflect.DeepEqual(got, before) {
+		t.Fatalf("expected slabs %+v, got %+v", before, got)
+	}
+	assertBlockedSlabsErr(otherObj.ID(), slabs.ErrObjectNotBlocked)
 
 	// the blocked object is hidden everywhere it would be listed
 	assertVisible(1)
@@ -229,10 +251,21 @@ func TestBlockedObjects(t *testing.T) {
 		t.Fatalf("expected %v, got %v", slabs.ErrObjectNotFound, err)
 	}
 
+	// blocking does not require the key to be pinned
+	unpinned := types.Hash256(frand.Entropy256())
+	if err := adminClient.ObjectBlocklistAdd(ctx, unpinned, "dmca-2"); err != nil {
+		t.Fatal(err)
+	}
+	assertBlockedSlabsErr(unpinned, slabs.ErrObjectNotFound)
+	if err := adminClient.ObjectBlocklistRemove(ctx, unpinned); err != nil {
+		t.Fatal(err)
+	}
+
 	// unblocking restores access
 	if err := adminClient.ObjectBlocklistRemove(ctx, blockedObj.ID()); err != nil {
 		t.Fatal(err)
 	}
+	assertBlockedSlabsErr(blockedObj.ID(), slabs.ErrObjectNotBlocked)
 	assertVisible(2)
 	if got, err := appClient.Object(ctx, sk, blockedObj.ID()); err != nil {
 		t.Fatal(err)
