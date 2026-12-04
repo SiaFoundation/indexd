@@ -76,7 +76,7 @@ func writeSpaceError(jc jape.Context, err error) bool {
 		status = http.StatusConflict
 	case errors.Is(err, accounts.ErrAccountStorageLimitExceeded), errors.Is(err, accounts.ErrAppKeyStorageLimitExceeded):
 		status = http.StatusRequestEntityTooLarge
-	case errors.Is(err, slabs.ErrObjectBlocked):
+	case errors.Is(err, slabs.ErrObjectBlocked), errors.Is(err, slabs.ErrObjectHeld):
 		status = http.StatusUnavailableForLegalReasons
 	}
 	jc.Error(err, status)

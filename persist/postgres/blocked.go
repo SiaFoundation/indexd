@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"go.sia.tech/core/types"
 	"go.sia.tech/indexd/slabs"
@@ -22,15 +23,44 @@ func assertObjectNotBlocked(ctx context.Context, tx *txn, objectKey types.Hash25
 	return nil
 }
 
+// sqlObjectHeld returns a condition that is true while the object key in the
+// given column is under an unexpired preservation hold.
+func sqlObjectHeld(column string) string {
+	return `EXISTS (SELECT 1 FROM blocked_objects b WHERE b.object_key = ` + column + ` AND b.preserve_until > NOW())`
+}
+
+// objectHeld reports whether the object key is under an unexpired preservation
+// hold. Lock the object's row before calling it.
+func objectHeld(ctx context.Context, tx *txn, objectKey types.Hash256) (held bool, err error) {
+	if err := tx.QueryRow(ctx, `SELECT `+sqlObjectHeld("$1"), sqlHash256(objectKey)).Scan(&held); err != nil {
+		return false, fmt.Errorf("failed to check preservation hold: %w", err)
+	}
+	return held, nil
+}
+
 // BlockObject adds the given object key to the blocklist. If the key is already
-// blocked its reason is updated.
-func (s *Store) BlockObject(objectKey types.Hash256, reason string) error {
+// blocked its reason is updated. A non-nil preserveUntil places a preservation
+// hold on the object until that time. Blocking an already blocked key never
+// shortens or clears an existing hold.
+func (s *Store) BlockObject(objectKey types.Hash256, reason string, preserveUntil *time.Time) error {
 	return s.transaction(func(ctx context.Context, tx *txn) error {
+		// lock the key's objects so deletions see the hold
+		if preserveUntil != nil {
+			if _, err := tx.Exec(ctx, `SELECT id FROM objects WHERE object_key = $1 ORDER BY id FOR UPDATE`, sqlHash256(objectKey)); err != nil {
+				return fmt.Errorf("failed to lock objects: %w", err)
+			} else if _, err := tx.Exec(ctx, `SELECT id FROM space_objects WHERE object_key = $1 ORDER BY id FOR UPDATE`, sqlHash256(objectKey)); err != nil {
+				return fmt.Errorf("failed to lock space objects: %w", err)
+			}
+		}
+
+		// GREATEST ignores NULLs, keeping the later hold
 		_, err := tx.Exec(ctx, `
-			INSERT INTO blocked_objects (object_key, reason)
-			VALUES ($1, $2)
-			ON CONFLICT (object_key) DO UPDATE SET reason = EXCLUDED.reason
-		`, sqlHash256(objectKey), reason)
+			INSERT INTO blocked_objects (object_key, reason, preserve_until)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (object_key) DO UPDATE SET
+				reason = EXCLUDED.reason,
+				preserve_until = GREATEST(blocked_objects.preserve_until, EXCLUDED.preserve_until)
+		`, sqlHash256(objectKey), reason, preserveUntil)
 		if err != nil {
 			return fmt.Errorf("failed to block object: %w", err)
 		}
@@ -67,10 +97,10 @@ func (s *Store) UnblockObject(objectKey types.Hash256) error {
 func (s *Store) BlockedObject(objectKey types.Hash256) (obj slabs.BlockedObject, err error) {
 	err = s.transaction(func(ctx context.Context, tx *txn) error {
 		err := tx.QueryRow(ctx, `
-			SELECT object_key, reason, created_at
+			SELECT object_key, reason, created_at, preserve_until
 			FROM blocked_objects
 			WHERE object_key = $1
-		`, sqlHash256(objectKey)).Scan((*sqlHash256)(&obj.Key), &obj.Reason, &obj.CreatedAt)
+		`, sqlHash256(objectKey)).Scan((*sqlHash256)(&obj.Key), &obj.Reason, &obj.CreatedAt, &obj.PreserveUntil)
 		if errors.Is(err, sql.ErrNoRows) {
 			return slabs.ErrObjectNotBlocked
 		} else if err != nil {
@@ -88,7 +118,7 @@ func (s *Store) BlockedObjects(offset, limit int) (blocked []slabs.BlockedObject
 		blocked = blocked[:0] // reuse same slice if transaction retries
 
 		rows, err := tx.Query(ctx, `
-			SELECT object_key, reason, created_at
+			SELECT object_key, reason, created_at, preserve_until
 			FROM blocked_objects
 			ORDER BY created_at DESC, object_key ASC
 			LIMIT $1 OFFSET $2
@@ -100,7 +130,7 @@ func (s *Store) BlockedObjects(offset, limit int) (blocked []slabs.BlockedObject
 
 		for rows.Next() {
 			var obj slabs.BlockedObject
-			if err := rows.Scan((*sqlHash256)(&obj.Key), &obj.Reason, &obj.CreatedAt); err != nil {
+			if err := rows.Scan((*sqlHash256)(&obj.Key), &obj.Reason, &obj.CreatedAt, &obj.PreserveUntil); err != nil {
 				return fmt.Errorf("failed to scan blocked object: %w", err)
 			}
 			blocked = append(blocked, obj)

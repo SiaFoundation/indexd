@@ -41,7 +41,8 @@ type (
 
 	// ObjectBlocklistRequest is the request body for the [PUT] /objects/blocklist/:objectkey endpoint.
 	ObjectBlocklistRequest struct {
-		Reason string `json:"reason"`
+		Reason        string     `json:"reason"`
+		PreserveUntil *time.Time `json:"preserveUntil,omitempty"`
 	}
 
 	// HostImportRequest is the request body for the [POST] /hosts endpoint.

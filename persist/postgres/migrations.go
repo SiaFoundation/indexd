@@ -760,4 +760,10 @@ ALTER TABLE accounts
 	ADD COLUMN friendly_description TEXT NOT NULL DEFAULT '' CHECK (OCTET_LENGTH(friendly_description) <= 1024);`)
 		return err
 	},
+	func(ctx context.Context, tx *txn, log *zap.Logger) error {
+		_, err := tx.Exec(ctx, `
+ALTER TABLE blocked_objects ADD COLUMN preserve_until TIMESTAMP WITH TIME ZONE;
+ALTER TABLE accounts ADD COLUMN prune_skipped BOOLEAN NOT NULL DEFAULT FALSE;`)
+		return err
+	},
 }

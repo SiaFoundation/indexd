@@ -284,69 +284,88 @@ func listObjectSlabs(ctx context.Context, tx *txn, objectID, cursor int64, limit
 // DeleteObject deletes the object with the given key for the given account.
 // Slabs that were referenced by the object and are no longer referenced by any
 // of the account's objects are unpinned and queued for deletion by
-// PruneDeletedSlabs.
+// PruneDeletedSlabs. An object under a preservation hold is not deleted and
+// slabs.ErrObjectHeld is returned.
 func (s *Store) DeleteObject(account proto.Account, objectKey types.Hash256) error {
 	return s.transaction(func(ctx context.Context, tx *txn) error {
-		accountID, _, err := accountID(ctx, tx, account)
-		if err != nil {
-			return err
-		}
+		return s.deleteObject(ctx, tx, account, objectKey, false)
+	})
+}
 
-		var objectID int64
-		err = tx.QueryRow(ctx, `SELECT id FROM objects WHERE object_key = $1 AND account_id = $2 FOR UPDATE`, sqlHash256(objectKey), accountID).Scan(&objectID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return slabs.ErrObjectNotFound
-		} else if err != nil {
-			return fmt.Errorf("failed to get object id: %w", err)
-		}
+// deleteObject deletes the account's object. Held objects return
+// slabs.ErrObjectHeld unless ignoreHold is set.
+func (s *Store) deleteObject(ctx context.Context, tx *txn, account proto.Account, objectKey types.Hash256, ignoreHold bool) error {
+	accountID, _, err := accountID(ctx, tx, account)
+	if err != nil {
+		return err
+	}
 
-		// delete the object's slab references, remembering the slabs so the
-		// now unreferenced ones can be unpinned after the object is deleted
-		rows, err := tx.Query(ctx, `WITH deleted AS (
+	var objectID int64
+	err = tx.QueryRow(ctx, `SELECT id FROM objects WHERE object_key = $1 AND account_id = $2 FOR UPDATE`, sqlHash256(objectKey), accountID).Scan(&objectID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return slabs.ErrObjectNotFound
+	} else if err != nil {
+		return fmt.Errorf("failed to get object id: %w", err)
+	}
+	held, err := objectHeld(ctx, tx, objectKey)
+	if err != nil {
+		return err
+	} else if held && !ignoreHold {
+		return slabs.ErrObjectHeld
+	}
+
+	// delete the object's slab references, remembering the slabs so the
+	// now unreferenced ones can be unpinned after the object is deleted
+	rows, err := tx.Query(ctx, `WITH deleted AS (
 	DELETE FROM object_slabs WHERE object_id = $1 RETURNING slab_digest
 )
 SELECT DISTINCT s.id FROM slabs s
 INNER JOIN deleted d ON (d.slab_digest = s.digest)`, objectID)
-		if err != nil {
-			return fmt.Errorf("failed to delete object slabs: %w", err)
-		}
-		objectSlabIDs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-		if err != nil {
-			return fmt.Errorf("failed to collect object slab ids: %w", err)
-		}
+	if err != nil {
+		return fmt.Errorf("failed to delete object slabs: %w", err)
+	}
+	objectSlabIDs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return fmt.Errorf("failed to collect object slab ids: %w", err)
+	}
 
-		_, err = tx.Exec(ctx, `DELETE FROM objects WHERE id = $1`, objectID)
-		if err != nil {
-			return fmt.Errorf("failed to delete object: %w", err)
-		}
-		_, err = tx.Exec(ctx, `
+	_, err = tx.Exec(ctx, `DELETE FROM objects WHERE id = $1`, objectID)
+	if err != nil {
+		return fmt.Errorf("failed to delete object: %w", err)
+	}
+	_, err = tx.Exec(ctx, `
                        UPDATE object_events SET was_deleted = TRUE, updated_at = NULL
                        WHERE account_id = $1 AND object_key = $2`,
-			accountID, sqlHash256(objectKey))
-		if err != nil {
-			return fmt.Errorf("failed to update object events: %w", err)
-		}
+		accountID, sqlHash256(objectKey))
+	if err != nil {
+		return fmt.Errorf("failed to update object events: %w", err)
+	}
 
-		// unpin the object's slabs that are no longer referenced by any of
-		// the account's objects; the locking inside serializes concurrent
-		// deletions of objects sharing a slab, which could otherwise each
-		// still see the other's object and leave the shared slab pinned
-		// forever
-		return s.unpinUnreferencedSlabs(ctx, tx, accountID, objectSlabIDs, nil)
-	})
+	// unpin the object's slabs that are no longer referenced by any of
+	// the account's objects; the locking inside serializes concurrent
+	// deletions of objects sharing a slab, which could otherwise each
+	// still see the other's object and leave the shared slab pinned
+	// forever
+	if err := s.unpinUnreferencedSlabs(ctx, tx, accountID, objectSlabIDs, nil); err != nil {
+		return err
+	} else if held {
+		return resumePruning(ctx, tx, accountID)
+	}
+	return nil
 }
 
 // DeleteSlabObject administratively deletes a personal or space object returned
-// by ObjectsForSlab, including objects belonging to deleted accounts.
+// by ObjectsForSlab, including objects belonging to deleted accounts and objects
+// under a preservation hold.
 func (s *Store) DeleteSlabObject(obj slabs.SlabObject) error {
-	if obj.SpaceKey == (types.PublicKey{}) {
-		if err := s.DeleteObject(obj.Account, obj.ObjectID); errors.Is(err, accounts.ErrNotFound) {
-			return slabs.ErrObjectNotFound
-		} else {
-			return err
-		}
-	}
 	return s.transaction(func(ctx context.Context, tx *txn) error {
+		if obj.SpaceKey == (types.PublicKey{}) {
+			if err := s.deleteObject(ctx, tx, obj.Account, obj.ObjectID, true); errors.Is(err, accounts.ErrNotFound) {
+				return slabs.ErrObjectNotFound
+			} else {
+				return err
+			}
+		}
 		var id, ownerID int64
 		err := tx.QueryRow(ctx, `SELECT id, owner_account_id FROM spaces WHERE space_key = $1 FOR UPDATE`, sqlPublicKey(obj.SpaceKey)).Scan(&id, &ownerID)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -354,7 +373,7 @@ func (s *Store) DeleteSlabObject(obj slabs.SlabObject) error {
 		} else if err != nil {
 			return err
 		}
-		return s.deleteSpaceObject(ctx, tx, id, ownerID, obj.ObjectID)
+		return s.deleteSpaceObject(ctx, tx, id, ownerID, obj.ObjectID, true)
 	})
 }
 

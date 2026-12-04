@@ -444,6 +444,9 @@ func (a *app) handleDELETEObjects(jc jape.Context, pk types.PublicKey) {
 	if errors.Is(err, slabs.ErrObjectNotFound) {
 		jc.Error(err, http.StatusNotFound)
 		return
+	} else if errors.Is(err, slabs.ErrObjectHeld) {
+		jc.Error(err, http.StatusUnavailableForLegalReasons)
+		return
 	} else if err != nil {
 		jc.Error(err, http.StatusInternalServerError)
 		return
