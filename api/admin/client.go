@@ -381,6 +381,12 @@ func (c *Client) ObjectBlocklistEntry(ctx context.Context, objectKey types.Hash2
 	return
 }
 
+// ObjectBlocklistSlabs returns the slab slices of a blocked object.
+func (c *Client) ObjectBlocklistSlabs(ctx context.Context, objectKey types.Hash256) (objectSlabs []slabs.SlabSlice, err error) {
+	err = c.c.GET(ctx, fmt.Sprintf("/objects/blocklist/%s/slabs", objectKey), &objectSlabs)
+	return
+}
+
 // ObjectBlocklistRemove removes the object with the given key from the blocklist.
 func (c *Client) ObjectBlocklistRemove(ctx context.Context, objectKey types.Hash256) (err error) {
 	err = c.c.DELETE(ctx, fmt.Sprintf("/objects/blocklist/%s", objectKey))

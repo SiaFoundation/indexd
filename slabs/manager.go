@@ -153,6 +153,7 @@ type (
 		UnblockObject(objectKey types.Hash256) error
 		BlockedObject(objectKey types.Hash256) (BlockedObject, error)
 		BlockedObjects(offset, limit int) ([]BlockedObject, error)
+		BlockedObjectSlabs(objectKey types.Hash256) ([]SlabSlice, error)
 
 		ObjectsForSlab(slabID SlabID) ([]SlabObject, error)
 		DeleteSlabObject(obj SlabObject) error

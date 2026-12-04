@@ -148,6 +148,70 @@ func TestBlockedObjectAccess(t *testing.T) {
 	}
 }
 
+func TestBlockedObjectSlabs(t *testing.T) {
+	store := initPostgres(t, zap.NewNop())
+
+	acc := proto.Account(types.GeneratePrivateKey().PublicKey())
+	store.addTestAccount(t, types.PublicKey(acc))
+	hk := store.addTestHost(t)
+	store.addTestContract(t, hk)
+
+	obj := store.pinTestObject(t, acc, hk)
+	key := obj.ID()
+	want, err := store.ObjectSlabs(acc, key, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// only blocked objects are served
+	if _, err := store.BlockedObjectSlabs(key); !errors.Is(err, slabs.ErrObjectNotBlocked) {
+		t.Fatalf("expected ErrObjectNotBlocked, got %v", err)
+	}
+
+	// blocked objects are served
+	if err := store.BlockObject(key, "dmca"); err != nil {
+		t.Fatal(err)
+	} else if got, err := store.BlockedObjectSlabs(key); err != nil {
+		t.Fatal(err)
+	} else if !reflect.DeepEqual(got, want) {
+		t.Fatalf("expected slabs %+v, got %+v", want, got)
+	}
+
+	// unblocked objects are not
+	if err := store.UnblockObject(key); err != nil {
+		t.Fatal(err)
+	} else if _, err := store.BlockedObjectSlabs(key); !errors.Is(err, slabs.ErrObjectNotBlocked) {
+		t.Fatalf("expected ErrObjectNotBlocked, got %v", err)
+	}
+
+	// blocking does not require the key to be pinned
+	unpinned := types.Hash256(frand.Entropy256())
+	if err := store.BlockObject(unpinned, "dmca"); err != nil {
+		t.Fatal(err)
+	} else if _, err := store.BlockedObjectSlabs(unpinned); !errors.Is(err, slabs.ErrObjectNotFound) {
+		t.Fatalf("expected ErrObjectNotFound, got %v", err)
+	}
+
+	// space pins are found too
+	spaceKey := store.addTestSpace(t, acc).PublicKey()
+	spaceObj := store.pinTestObject(t, acc, hk)
+	if err := store.PinSpaceObject(acc, spaceKey, spaceObj.PinRequest()); err != nil {
+		t.Fatal(err)
+	}
+	spaceWant, err := store.SpaceObject(acc, spaceKey, spaceObj.ID())
+	if err != nil {
+		t.Fatal(err)
+	} else if err := store.DeleteObject(acc, spaceObj.ID()); err != nil {
+		t.Fatal(err)
+	} else if err := store.BlockObject(spaceObj.ID(), "dmca"); err != nil {
+		t.Fatal(err)
+	} else if got, err := store.BlockedObjectSlabs(spaceObj.ID()); err != nil {
+		t.Fatal(err)
+	} else if !reflect.DeepEqual(got, spaceWant.Slabs) {
+		t.Fatalf("expected slabs %+v, got %+v", spaceWant.Slabs, got)
+	}
+}
+
 func TestBlockedObjectsHiddenFromListing(t *testing.T) {
 	store := initPostgres(t, zap.NewNop())
 
