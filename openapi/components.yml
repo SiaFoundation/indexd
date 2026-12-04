@@ -1668,6 +1668,10 @@ components:
           type: integer
           format: int64
           description: Number of contracts currently within their renew window
+        pendingPruneBackfills:
+          type: integer
+          format: int64
+          description: Number of contracts with sectors from before the sector trash existed that pruning hasn't checked yet
         contractTax:
           allOf:
             - $ref: "#/components/schemas/Currency"
@@ -1812,6 +1816,10 @@ components:
           type: integer
           format: int64
           description: Number of sectors currently not pinned to any contract by this instance
+        trashed:
+          type: integer
+          format: int64
+          description: Upper bound on the number of sectors left to prune from contracts
         lost:
           type: integer
           format: int64

@@ -330,7 +330,9 @@ CREATE INDEX contracts_formation_pending_idx ON contracts(formation) WHERE state
 
 CREATE TABLE contract_sectors_map (
     id SERIAL PRIMARY KEY,
-    contract_id BYTEA UNIQUE REFERENCES contracts(contract_id) NOT NULL
+    contract_id BYTEA UNIQUE REFERENCES contracts(contract_id) NOT NULL,
+    -- exclusive end of the roots pruning still has to backfill
+    prune_backfill_end BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX contract_sectors_map_contract_id_idx ON contract_sectors_map(contract_id);
 
@@ -852,3 +854,64 @@ CREATE UNIQUE INDEX slab_sectors_slab_id_slab_index_idx ON slab_sectors(slab_id,
 
 -- speeds up finding sectors for deletion when unpinning slabs
 CREATE UNIQUE INDEX slab_sectors_sector_id_slab_id_idx ON slab_sectors(sector_id, slab_id);
+
+CREATE TABLE sector_trash (
+    id BIGSERIAL PRIMARY KEY,
+    contract_sectors_map_id INTEGER NOT NULL REFERENCES contract_sectors_map(id) ON DELETE CASCADE,
+    sector_root BYTEA NOT NULL,
+    UNIQUE (contract_sectors_map_id, sector_root)
+);
+
+-- trash sectors when they are unpinned or deleted, refreshing the ID of an
+-- existing entry stops a running pruning pass from clearing it
+CREATE FUNCTION sectors_maintain_trash() RETURNS TRIGGER AS $$
+BEGIN
+    IF (TG_OP = 'UPDATE') THEN
+        INSERT INTO sector_trash (contract_sectors_map_id, sector_root)
+        VALUES (OLD.contract_sectors_map_id, OLD.sector_root)
+        ON CONFLICT (contract_sectors_map_id, sector_root) DO UPDATE SET id = EXCLUDED.id;
+    ELSIF (TG_OP = 'DELETE') THEN
+        INSERT INTO sector_trash (contract_sectors_map_id, sector_root)
+        SELECT contract_sectors_map_id, sector_root FROM old_rows WHERE contract_sectors_map_id IS NOT NULL
+        ON CONFLICT (contract_sectors_map_id, sector_root) DO UPDATE SET id = EXCLUDED.id;
+    END IF;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+-- skipped when the contract sectors map is deleted in the same transaction
+CREATE TRIGGER sectors_maintain_trash_update
+AFTER UPDATE OF contract_sectors_map_id ON sectors FOR EACH ROW
+WHEN (OLD.contract_sectors_map_id IS NOT NULL
+    AND OLD.contract_sectors_map_id IS DISTINCT FROM NEW.contract_sectors_map_id
+    AND current_setting('indexd.skip_sector_trash', TRUE) IS DISTINCT FROM 'on')
+EXECUTE FUNCTION sectors_maintain_trash();
+
+CREATE TRIGGER sectors_maintain_trash_delete
+AFTER DELETE ON sectors
+REFERENCING OLD TABLE AS old_rows
+FOR EACH STATEMENT EXECUTE FUNCTION sectors_maintain_trash();
+
+-- maintain the trashed sectors counter
+CREATE FUNCTION sector_trash_maintain_stats() RETURNS TRIGGER AS $$
+BEGIN
+    IF (TG_OP = 'INSERT') THEN
+        INSERT INTO stats_deltas (stat_name, stat_delta)
+        SELECT 'num_trashed_sectors', COUNT(*) FROM new_rows HAVING COUNT(*) > 0;
+    ELSIF (TG_OP = 'DELETE') THEN
+        INSERT INTO stats_deltas (stat_name, stat_delta)
+        SELECT 'num_trashed_sectors', -COUNT(*) FROM old_rows HAVING COUNT(*) > 0;
+    END IF;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER sector_trash_maintain_stats_insert
+AFTER INSERT ON sector_trash
+REFERENCING NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION sector_trash_maintain_stats();
+
+CREATE TRIGGER sector_trash_maintain_stats_delete
+AFTER DELETE ON sector_trash
+REFERENCING OLD TABLE AS old_rows
+FOR EACH STATEMENT EXECUTE FUNCTION sector_trash_maintain_stats();

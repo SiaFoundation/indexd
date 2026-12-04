@@ -949,12 +949,21 @@ func (s *Store) PinSectors(contractID types.FileContractID, roots []types.Hash25
 		sectorIDs, _, unpinned, unpinnable, err := scanSectorIDs(rows)
 		if err != nil {
 			return fmt.Errorf("failed to scan sectors: %w", err)
-		} else if len(sectorIDs) == 0 {
-			return nil
 		}
 
-		if _, err := tx.Exec(ctx, `UPDATE sectors SET host_id = $1, contract_sectors_map_id = $2, consecutive_failed_checks = CASE WHEN host_id IS NULL THEN 0 ELSE consecutive_failed_checks END WHERE id = ANY($3)`, hostID, contractMapID, sectorIDs); err != nil {
-			return fmt.Errorf("failed to pin sectors: %w", err)
+		if len(sectorIDs) > 0 {
+			if _, err := tx.Exec(ctx, `UPDATE sectors SET host_id = $1, contract_sectors_map_id = $2, consecutive_failed_checks = CASE WHEN host_id IS NULL THEN 0 ELSE consecutive_failed_checks END WHERE id = ANY($3)`, hostID, contractMapID, sectorIDs); err != nil {
+				return fmt.Errorf("failed to pin sectors: %w", err)
+			}
+		}
+		// pinning trashes roots before appending them, clear the ones that
+		// are pinned to the contract now. the others stay trashed since
+		// their slab was deleted or migrated
+		if _, err := tx.Exec(ctx, `DELETE FROM sector_trash t
+			WHERE t.contract_sectors_map_id = $1 AND t.sector_root = ANY($2) AND EXISTS (
+				SELECT 1 FROM sectors s WHERE s.sector_root = t.sector_root AND s.contract_sectors_map_id = $1
+			)`, contractMapID, sqlRoots); err != nil {
+			return fmt.Errorf("failed to clear trash of pinned sectors: %w", err)
 		}
 
 		newlyPinned := unpinned + unpinnable

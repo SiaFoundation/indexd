@@ -20,6 +20,7 @@ type SectorsStats struct {
 	Pinned             int64 `json:"pinned"`
 	Unpinnable         int64 `json:"unpinnable"`
 	Unpinned           int64 `json:"unpinned"`
+	Trashed            int64 `json:"trashed"`
 	Lost               int64 `json:"lost"`
 	Checked            int64 `json:"checked"`
 	CheckFailed        int64 `json:"checkFailed"`
