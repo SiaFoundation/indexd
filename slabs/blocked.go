@@ -42,6 +42,13 @@ func (m *SlabManager) BlockedObject(ctx context.Context, objectKey types.Hash256
 	return m.store.BlockedObject(objectKey)
 }
 
+// BlockedObjectSlabs returns the slab slices of a blocked object. It returns
+// ErrObjectNotBlocked if the key is not blocked and ErrObjectNotFound if no
+// account or space has pinned it.
+func (m *SlabManager) BlockedObjectSlabs(ctx context.Context, objectKey types.Hash256) ([]SlabSlice, error) {
+	return m.store.BlockedObjectSlabs(objectKey)
+}
+
 // BlockedObjects returns a paginated list of the blocked object keys, most
 // recently blocked first.
 func (m *SlabManager) BlockedObjects(ctx context.Context, offset, limit int) ([]BlockedObject, error) {

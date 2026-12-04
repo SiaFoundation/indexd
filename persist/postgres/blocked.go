@@ -10,12 +10,19 @@ import (
 	"go.sia.tech/indexd/slabs"
 )
 
+// isObjectBlocked reports whether the given object key is on the blocklist.
+func isObjectBlocked(ctx context.Context, tx *txn, objectKey types.Hash256) (blocked bool, err error) {
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM blocked_objects WHERE object_key = $1)`, sqlHash256(objectKey)).Scan(&blocked); err != nil {
+		return false, fmt.Errorf("failed to check blocklist: %w", err)
+	}
+	return blocked, nil
+}
+
 // assertObjectNotBlocked returns slabs.ErrObjectBlocked if the given object key
 // is on the blocklist.
 func assertObjectNotBlocked(ctx context.Context, tx *txn, objectKey types.Hash256) error {
-	var blocked bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM blocked_objects WHERE object_key = $1)`, sqlHash256(objectKey)).Scan(&blocked); err != nil {
-		return fmt.Errorf("failed to check blocklist: %w", err)
+	if blocked, err := isObjectBlocked(ctx, tx, objectKey); err != nil {
+		return err
 	} else if blocked {
 		return slabs.ErrObjectBlocked
 	}
@@ -77,6 +84,39 @@ func (s *Store) BlockedObject(objectKey types.Hash256) (obj slabs.BlockedObject,
 			return fmt.Errorf("failed to get blocked object: %w", err)
 		}
 		return nil
+	})
+	return
+}
+
+// BlockedObjectSlabs returns the slab slices of a blocked object. It returns
+// slabs.ErrObjectNotBlocked if the key is not blocked and
+// slabs.ErrObjectNotFound if no account or space has pinned it.
+func (s *Store) BlockedObjectSlabs(objectKey types.Hash256) (objectSlabs []slabs.SlabSlice, err error) {
+	err = s.transaction(func(ctx context.Context, tx *txn) error {
+		objectSlabs = nil // reset if transaction retries
+
+		if blocked, err := isObjectBlocked(ctx, tx, objectKey); err != nil {
+			return err
+		} else if !blocked {
+			return slabs.ErrObjectNotBlocked
+		}
+
+		// the key is derived from the slabs, so any pin will do
+		var objectID int64
+		err := tx.QueryRow(ctx, `SELECT id FROM objects WHERE object_key = $1 LIMIT 1`, sqlHash256(objectKey)).Scan(&objectID)
+		if err == nil {
+			return loadObjectSlabs(ctx, tx, map[int64]*[]slabs.SlabSlice{objectID: &objectSlabs})
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("failed to query object: %w", err)
+		}
+
+		err = tx.QueryRow(ctx, `SELECT id FROM space_objects WHERE object_key = $1 LIMIT 1`, sqlHash256(objectKey)).Scan(&objectID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return slabs.ErrObjectNotFound
+		} else if err != nil {
+			return fmt.Errorf("failed to query space object: %w", err)
+		}
+		return loadSpaceObjectSlabs(ctx, tx, map[int64]*[]slabs.SlabSlice{objectID: &objectSlabs})
 	})
 	return
 }

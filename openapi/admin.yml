@@ -1714,6 +1714,50 @@ paths:
               password: "your-admin-password"
             })
             await admin.objectsBlocklistDelete("object-key")
+  /objects/blocklist/{objectkey}/slabs:
+    get:
+      tags:
+        - objects
+      summary: Get the slab slices of a blocked object
+      description: >
+        Returns the slab slices of a blocked object with the current host of each sector. The app API refuses blocked objects, so this is how admins locate their data. Lost sectors have a zero host key. Successful requests are logged.
+
+      operationId: getObjectBlocklistSlabs
+      parameters:
+        - name: objectkey
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/Hash256"
+      responses:
+        "200":
+          description: The object's slab slices in order
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SlabSlice"
+        "404":
+          description: Object is not blocked or not found
+      x-codeSamples:
+        - lang: Go
+          label: Go
+          source: |
+            package main
+
+            import (
+              "context"
+              admin "go.sia.tech/indexd/api/admin"
+              "go.sia.tech/core/types"
+            )
+
+            func main() {
+              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              var k types.Hash256
+              slabs, err := c.ObjectBlocklistSlabs(context.Background(), k)
+              // ...
+            }
   /settings/contracts:
     get:
       tags:
@@ -2523,6 +2567,8 @@ components:
       $ref: "./components.yml#/components/schemas/Slab"
     Shard:
       $ref: "./components.yml#/components/schemas/Shard"
+    SlabSlice:
+      $ref: "./components.yml#/components/schemas/SlabSlice"
     MigrationState:
       $ref: "./components.yml#/components/schemas/MigrationState"
     MigrationBatch:
