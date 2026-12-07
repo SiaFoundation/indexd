@@ -469,6 +469,13 @@ func (m *SlabManager) ObjectAccounts(ctx context.Context, objectKey types.Hash25
 	return m.store.ObjectAccounts(objectKey, offset, limit)
 }
 
+// PinnedObjectSlabs returns the slab slices of the object with the given key,
+// including blocked objects. It returns ErrObjectNotFound if the key is not
+// pinned.
+func (m *SlabManager) PinnedObjectSlabs(ctx context.Context, objectKey types.Hash256) ([]SlabSlice, error) {
+	return m.store.PinnedObjectSlabs(objectKey)
+}
+
 // EncryptionKey is a helper type for JSON marshalling of 32-byte encryption
 // keys as base64 strings.
 type EncryptionKey [32]byte

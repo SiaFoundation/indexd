@@ -153,11 +153,11 @@ type (
 		UnblockObject(objectKey types.Hash256) error
 		BlockedObject(objectKey types.Hash256) (BlockedObject, error)
 		BlockedObjects(offset, limit int) ([]BlockedObject, error)
-		BlockedObjectSlabs(objectKey types.Hash256) ([]SlabSlice, error)
 
 		ObjectsForSlab(slabID SlabID) ([]SlabObject, error)
 		DeleteSlabObject(obj SlabObject) error
 		ObjectAccounts(objectKey types.Hash256, offset, limit int) ([]ObjectAccount, error)
+		PinnedObjectSlabs(objectKey types.Hash256) ([]SlabSlice, error)
 		SectorStats() (SectorsStats, error)
 	}
 

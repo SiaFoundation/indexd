@@ -141,6 +141,7 @@ type (
 		ObjectAccounts(ctx context.Context, objectKey types.Hash256, offset, limit int) ([]slabs.ObjectAccount, error)
 		ObjectStats() (slabs.ObjectStats, error)
 		ObjectsForSlab(slabID slabs.SlabID) ([]slabs.SlabObject, error)
+		PinnedObjectSlabs(ctx context.Context, objectKey types.Hash256) ([]slabs.SlabSlice, error)
 		PruneSlabs(ctx context.Context, account proto.Account, cutoff time.Time) error
 		SectorStats() (slabs.SectorsStats, error)
 
@@ -148,7 +149,6 @@ type (
 		UnblockObject(ctx context.Context, objectKey types.Hash256) error
 		BlockedObject(ctx context.Context, objectKey types.Hash256) (slabs.BlockedObject, error)
 		BlockedObjects(ctx context.Context, offset, limit int) ([]slabs.BlockedObject, error)
-		BlockedObjectSlabs(ctx context.Context, objectKey types.Hash256) ([]slabs.SlabSlice, error)
 
 		// migration endpoints used by remote nodes
 		PrepareMigrationBatch(cursor int64, limit int) (slabs.MigrationBatch, error)
@@ -272,13 +272,13 @@ func NewAPI(chain ChainManager, accounts Accounts, contracts ContractManager, ho
 
 		// object endpoints
 		"GET /object/:objectkey/accounts": a.handleGETObjectAccounts,
+		"GET /object/:objectkey/slabs":    a.handleGETObjectSlabs,
 
 		// object blocklist endpoints
-		"GET    /objects/blocklist":                  a.handleGETObjectsBlocklist,
-		"GET    /objects/blocklist/:objectkey":       a.handleGETObjectsBlocklistKey,
-		"GET    /objects/blocklist/:objectkey/slabs": a.handleGETObjectsBlocklistKeySlabs,
-		"PUT    /objects/blocklist/:objectkey":       a.handlePUTObjectsBlocklist,
-		"DELETE /objects/blocklist/:objectkey":       a.handleDELETEObjectsBlocklist,
+		"GET    /objects/blocklist":            a.handleGETObjectsBlocklist,
+		"GET    /objects/blocklist/:objectkey": a.handleGETObjectsBlocklistKey,
+		"PUT    /objects/blocklist/:objectkey": a.handlePUTObjectsBlocklist,
+		"DELETE /objects/blocklist/:objectkey": a.handleDELETEObjectsBlocklist,
 
 		// settings endpoints
 		"GET /settings/contracts":    a.handleGETSettingsContracts,
@@ -1254,6 +1254,23 @@ func (a *admin) handleGETObjectAccounts(jc jape.Context) {
 	jc.Encode(objectAccounts)
 }
 
+func (a *admin) handleGETObjectSlabs(jc jape.Context) {
+	var objectKey types.Hash256
+	if jc.DecodeParam("objectkey", &objectKey) != nil {
+		return
+	}
+	objectSlabs, err := a.slabs.PinnedObjectSlabs(jc.Request.Context(), objectKey)
+	if errors.Is(err, slabs.ErrObjectNotFound) {
+		jc.Error(err, http.StatusNotFound)
+		return
+	} else if jc.Check("failed to get object slabs", err) != nil {
+		return
+	}
+	// log reads since blocked objects are included
+	a.log.Info("serving slab slices of object", zap.Stringer("objectKey", objectKey))
+	jc.Encode(ObjectSlabsResponse{Slabs: objectSlabs})
+}
+
 func (a *admin) handleGETObjectsBlocklist(jc jape.Context) {
 	offset, limit, ok := api.ParseOffsetLimit(jc)
 	if !ok {
@@ -1294,23 +1311,6 @@ func (a *admin) handleGETObjectsBlocklistKey(jc jape.Context) {
 		return
 	}
 	jc.Encode(blocked)
-}
-
-func (a *admin) handleGETObjectsBlocklistKeySlabs(jc jape.Context) {
-	var objectKey types.Hash256
-	if jc.DecodeParam("objectkey", &objectKey) != nil {
-		return
-	}
-	objectSlabs, err := a.slabs.BlockedObjectSlabs(jc.Request.Context(), objectKey)
-	if errors.Is(err, slabs.ErrObjectNotBlocked) || errors.Is(err, slabs.ErrObjectNotFound) {
-		jc.Error(err, http.StatusNotFound)
-		return
-	} else if jc.Check("failed to get blocked object slabs", err) != nil {
-		return
-	}
-	// audit reads of blocked content
-	a.log.Info("serving slab slices of blocked object", zap.Stringer("objectKey", objectKey))
-	jc.Encode(objectSlabs)
 }
 
 func (a *admin) handleDELETEObjectsBlocklist(jc jape.Context) {

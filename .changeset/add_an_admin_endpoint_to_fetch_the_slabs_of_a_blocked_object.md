@@ -2,7 +2,8 @@
 default: minor
 ---
 
-# Add an admin endpoint to fetch the slabs of a blocked object
+# Add an admin endpoint to fetch the slabs of an object
 
-`GET /objects/blocklist/:objectkey/slabs` returns the slab slices of a blocked
-object so admins can locate its data, which the app API refuses to serve.
+`GET /object/:objectkey/slabs` returns the slab slices of a pinned object,
+including blocked objects, so admins can locate data the app API refuses to
+serve.
