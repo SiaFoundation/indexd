@@ -348,7 +348,7 @@ INNER JOIN deleted d ON (d.slab_digest = s.digest)`, objectID)
 	// forever
 	if err := s.unpinUnreferencedSlabs(ctx, tx, accountID, objectSlabIDs, nil); err != nil {
 		return err
-	} else if held {
+	} else if ignoreHold {
 		return resumePruning(ctx, tx, accountID)
 	}
 	return nil

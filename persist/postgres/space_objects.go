@@ -126,7 +126,7 @@ func (s *Store) deleteSpaceObject(ctx context.Context, tx *txn, id, ownerID int6
 		return err
 	} else if err := s.unpinSpaceSlabs(ctx, tx, id, ownerID, slabIDs); err != nil {
 		return err
-	} else if held {
+	} else if ignoreHold {
 		return resumePruning(ctx, tx, ownerID)
 	}
 	return nil
