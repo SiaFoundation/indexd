@@ -20,7 +20,7 @@ import (
 const (
 	oneTB               = 1 << 40                                   // 1TB
 	minRemainingStorage = (10 * 1 << 30) / uint64(proto.SectorSize) // 10GB
-	maxContractSize     = 10 * 1 << 40                              // 10TB
+	maxContractSize     = 10 * 1 << 40                              // 10TiB
 
 	fundTimeout  = 2 * time.Minute
 	pinTimeout   = 2 * time.Minute
