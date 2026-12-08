@@ -357,6 +357,12 @@ func (c *Client) ObjectAccounts(ctx context.Context, objectKey types.Hash256, op
 	return
 }
 
+// ObjectSlabs returns the slab slices of the object with the given key.
+func (c *Client) ObjectSlabs(ctx context.Context, objectKey types.Hash256) (resp ObjectSlabsResponse, err error) {
+	err = c.c.GET(ctx, fmt.Sprintf("/object/%s/slabs", objectKey), &resp)
+	return
+}
+
 // ObjectsBlocklist returns the objects on the blocklist.
 func (c *Client) ObjectsBlocklist(ctx context.Context, opts ...api.URLQueryParameterOption) (blocklist []slabs.BlockedObject, err error) {
 	values := url.Values{}
