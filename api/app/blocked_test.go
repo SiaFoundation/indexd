@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -136,9 +137,25 @@ func TestBlockedObjects(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// admins see the same slabs as the owner, blocked or not
+	before, err := appClient.ObjectSlabs(ctx, sk, blockedObj.ID(), 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAdminSlabs := func() {
+		t.Helper()
+		if got, err := adminClient.ObjectSlabs(ctx, blockedObj.ID()); err != nil {
+			t.Fatal(err)
+		} else if !reflect.DeepEqual(got.Slabs, before) {
+			t.Fatalf("expected slabs %+v, got %+v", before, got.Slabs)
+		}
+	}
+	assertAdminSlabs()
+
 	if err := adminClient.ObjectBlocklistAdd(ctx, blockedObj.ID(), admin.ObjectBlocklistRequest{Reason: "dmca-1"}); err != nil {
 		t.Fatal(err)
 	}
+	assertAdminSlabs()
 
 	// the blocked object is hidden everywhere it would be listed
 	assertVisible(1)
@@ -227,6 +244,10 @@ func TestBlockedObjects(t *testing.T) {
 		t.Fatalf("unexpected object accounts: %+v", objectAccounts)
 	}
 	if _, err := adminClient.ObjectAccounts(ctx, frand.Entropy256()); err == nil || !strings.Contains(err.Error(), slabs.ErrObjectNotFound.Error()) {
+		t.Fatalf("expected %v, got %v", slabs.ErrObjectNotFound, err)
+	}
+
+	if _, err := adminClient.ObjectSlabs(ctx, frand.Entropy256()); err == nil || !strings.Contains(err.Error(), slabs.ErrObjectNotFound.Error()) {
 		t.Fatalf("expected %v, got %v", slabs.ErrObjectNotFound, err)
 	}
 

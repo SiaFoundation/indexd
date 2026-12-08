@@ -298,6 +298,10 @@ func (s *Store) deleteObject(ctx context.Context, tx *txn, account proto.Account
 	accountID, _, err := accountID(ctx, tx, account)
 	if err != nil {
 		return err
+	} else if ignoreHold {
+		if err := resumePruning(ctx, tx, accountID); err != nil {
+			return err
+		}
 	}
 
 	var objectID int64
@@ -346,12 +350,7 @@ INNER JOIN deleted d ON (d.slab_digest = s.digest)`, objectID)
 	// deletions of objects sharing a slab, which could otherwise each
 	// still see the other's object and leave the shared slab pinned
 	// forever
-	if err := s.unpinUnreferencedSlabs(ctx, tx, accountID, objectSlabIDs, nil); err != nil {
-		return err
-	} else if ignoreHold {
-		return resumePruning(ctx, tx, accountID)
-	}
-	return nil
+	return s.unpinUnreferencedSlabs(ctx, tx, accountID, objectSlabIDs, nil)
 }
 
 // DeleteSlabObject administratively deletes a personal or space object returned
@@ -460,6 +459,35 @@ func (s *Store) ObjectAccounts(objectKey types.Hash256, offset, limit int) (obje
 		return rows.Err()
 	})
 	return objectAccounts, err
+}
+
+// PinnedObjectSlabs returns the slab slices of the object with the given key,
+// including blocked objects. It returns slabs.ErrObjectNotFound if the key is
+// not pinned.
+func (s *Store) PinnedObjectSlabs(objectKey types.Hash256) (objectSlabs []slabs.SlabSlice, err error) {
+	err = s.transaction(func(ctx context.Context, tx *txn) error {
+		objectSlabs = nil // reset if transaction retries
+
+		// every pin of a key has the same slabs
+		var objectID int64
+		var spacePin bool
+		err := tx.QueryRow(ctx, `
+			SELECT id, false FROM objects WHERE object_key = $1
+			UNION ALL
+			SELECT id, true FROM space_objects WHERE object_key = $1
+			LIMIT 1`, sqlHash256(objectKey)).Scan(&objectID, &spacePin)
+		if errors.Is(err, sql.ErrNoRows) {
+			return slabs.ErrObjectNotFound
+		} else if err != nil {
+			return fmt.Errorf("failed to query object: %w", err)
+		}
+
+		if spacePin {
+			return loadSpaceObjectSlabs(ctx, tx, map[int64]*[]slabs.SlabSlice{objectID: &objectSlabs})
+		}
+		return loadObjectSlabs(ctx, tx, map[int64]*[]slabs.SlabSlice{objectID: &objectSlabs})
+	})
+	return
 }
 
 // PinObject saves the given object for the given account. If an object with

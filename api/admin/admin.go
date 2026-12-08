@@ -141,6 +141,7 @@ type (
 		ObjectAccounts(ctx context.Context, objectKey types.Hash256, offset, limit int) ([]slabs.ObjectAccount, error)
 		ObjectStats() (slabs.ObjectStats, error)
 		ObjectsForSlab(slabID slabs.SlabID) ([]slabs.SlabObject, error)
+		PinnedObjectSlabs(ctx context.Context, objectKey types.Hash256) ([]slabs.SlabSlice, error)
 		PruneSlabs(ctx context.Context, account proto.Account, cutoff time.Time) error
 		SectorStats() (slabs.SectorsStats, error)
 
@@ -271,6 +272,7 @@ func NewAPI(chain ChainManager, accounts Accounts, contracts ContractManager, ho
 
 		// object endpoints
 		"GET /object/:objectkey/accounts": a.handleGETObjectAccounts,
+		"GET /object/:objectkey/slabs":    a.handleGETObjectSlabs,
 
 		// object blocklist endpoints
 		"GET    /objects/blocklist":            a.handleGETObjectsBlocklist,
@@ -1250,6 +1252,23 @@ func (a *admin) handleGETObjectAccounts(jc jape.Context) {
 		return
 	}
 	jc.Encode(objectAccounts)
+}
+
+func (a *admin) handleGETObjectSlabs(jc jape.Context) {
+	var objectKey types.Hash256
+	if jc.DecodeParam("objectkey", &objectKey) != nil {
+		return
+	}
+	objectSlabs, err := a.slabs.PinnedObjectSlabs(jc.Request.Context(), objectKey)
+	if errors.Is(err, slabs.ErrObjectNotFound) {
+		jc.Error(err, http.StatusNotFound)
+		return
+	} else if jc.Check("failed to get object slabs", err) != nil {
+		return
+	}
+	// log reads since blocked objects are included
+	a.log.Info("serving slab slices of object", zap.Stringer("objectKey", objectKey))
+	jc.Encode(ObjectSlabsResponse{Slabs: objectSlabs})
 }
 
 func (a *admin) handleGETObjectsBlocklist(jc jape.Context) {

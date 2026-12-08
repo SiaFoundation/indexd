@@ -51,6 +51,12 @@ type (
 		Addresses []chain.NetAddress `json:"addresses"`
 	}
 
+	// ObjectSlabsResponse is the response body for the [GET] /object/:objectkey/slabs
+	// endpoint.
+	ObjectSlabsResponse struct {
+		Slabs []slabs.SlabSlice `json:"slabs"`
+	}
+
 	// ObjectStatsResponse is the response body for the [GET] /stats/objects.
 	ObjectStatsResponse slabs.ObjectStats
 

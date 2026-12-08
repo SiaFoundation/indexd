@@ -157,6 +157,7 @@ type (
 		ObjectsForSlab(slabID SlabID) ([]SlabObject, error)
 		DeleteSlabObject(obj SlabObject) error
 		ObjectAccounts(objectKey types.Hash256, offset, limit int) ([]ObjectAccount, error)
+		PinnedObjectSlabs(objectKey types.Hash256) ([]SlabSlice, error)
 		SectorStats() (SectorsStats, error)
 	}
 

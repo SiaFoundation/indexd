@@ -184,9 +184,9 @@ func (s *Store) UpdateAccount(ak types.PublicKey, updates accounts.UpdateAccount
 }
 
 // resumePruning makes an account skipped by PruneAccounts eligible again. Call
-// it after removing one of the account's held objects.
+// it before removing one of the account's held objects.
 func resumePruning(ctx context.Context, tx *txn, accountID int64) error {
-	if _, err := tx.Exec(ctx, `UPDATE accounts SET prune_skipped = FALSE WHERE id = $1 AND prune_skipped`, accountID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE accounts SET prune_skipped = FALSE WHERE id = $1`, accountID); err != nil {
 		return fmt.Errorf("failed to resume pruning: %w", err)
 	}
 	return nil
@@ -215,7 +215,7 @@ func (s *Store) PruneAccounts(limit int) error {
   OR EXISTS (SELECT 1 FROM objects o WHERE o.account_id = a.id AND NOT `+sqlObjectHeld("o.object_key")+`)
   OR EXISTS (SELECT 1 FROM space_objects o JOIN spaces s ON s.id = o.space_id WHERE s.owner_account_id = a.id AND NOT `+sqlObjectHeld("o.object_key")+`)
  )
- ORDER BY a.deleted_at LIMIT 1`).Scan(&accountID)
+ ORDER BY a.deleted_at LIMIT 1 FOR UPDATE`).Scan(&accountID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return accounts.ErrNotFound
 		} else if err != nil {

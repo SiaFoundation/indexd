@@ -93,7 +93,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               state, err := c.State(context.Background())
               // ...
             }
@@ -557,7 +557,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               accounts, err := c.Accounts(context.Background())
               // ...
             }
@@ -779,7 +779,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               var id types.FileContractID
               contract, err := c.Contract(context.Background(), id)
               // ...
@@ -930,7 +930,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               contracts, err := c.Contracts(context.Background())
               // ...
             }
@@ -1051,7 +1051,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               rate, err := c.ExplorerSiacoinExchangeRate(context.Background(), "usd")
               // ...
             }
@@ -1100,7 +1100,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               var hostKey types.PublicKey
               host, err := c.Host(context.Background(), hostKey)
               // ...
@@ -1226,7 +1226,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               hosts, err := c.Hosts(context.Background())
               // ...
             }
@@ -1304,7 +1304,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               list, err := c.HostsBlocklist(context.Background())
               // ...
             }
@@ -1355,7 +1355,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               var a, b types.PublicKey
               err := c.HostsBlocklistAdd(context.Background(), []types.PublicKey{a, b}, []string{"maintenance"})
               // ...
@@ -1401,7 +1401,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               var k types.PublicKey
               err := c.HostsBlocklistRemove(context.Background(), k)
               // ...
@@ -1503,9 +1503,57 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               var k types.Hash256
               accounts, err := c.ObjectAccounts(context.Background(), k)
+              // ...
+            }
+  /object/{objectkey}/slabs:
+    get:
+      tags:
+        - objects
+      summary: Get the slab slices of an object
+      description: >
+        Returns the slab slices of the object with the given key, including blocked objects. Lost sectors have a zero host key. Requests are logged.
+      operationId: getObjectSlabs
+      parameters:
+        - name: objectkey
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/Hash256"
+      responses:
+        "200":
+          description: The object's slab slices in order
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - slabs
+                properties:
+                  slabs:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SlabSlice"
+        "404":
+          description: Object not found
+      x-codeSamples:
+        - lang: Go
+          label: Go
+          source: |
+            package main
+
+            import (
+              "context"
+              admin "go.sia.tech/indexd/api/admin"
+              "go.sia.tech/core/types"
+            )
+
+            func main() {
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
+              var k types.Hash256
+              resp, err := c.ObjectSlabs(context.Background(), k)
               // ...
             }
   /objects/blocklist:
@@ -1551,7 +1599,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               blocklist, err := c.ObjectsBlocklist(context.Background())
               // ...
             }
@@ -1599,7 +1647,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               var k types.Hash256
               entry, err := c.ObjectBlocklistEntry(context.Background(), k)
               // ...
@@ -1660,7 +1708,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               var k types.Hash256
               err := c.ObjectBlocklistAdd(context.Background(), k, "dmca-1234")
               // ...
@@ -1705,7 +1753,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               var k types.Hash256
               err := c.ObjectBlocklistRemove(context.Background(), k)
               // ...
@@ -1746,7 +1794,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               s, err := c.SettingsContracts(context.Background())
               // ...
             }
@@ -1787,7 +1835,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               var s contracts.MaintenanceSettings
               err := c.SettingsContractsUpdate(context.Background(), s)
               // ...
@@ -1828,7 +1876,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               s, err := c.SettingsHosts(context.Background())
               // ...
             }
@@ -1869,7 +1917,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               var s hosts.UsabilitySettings
               err := c.SettingsHostsUpdate(context.Background(), s)
               // ...
@@ -1909,7 +1957,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               s, err := c.SettingsPricePinning(context.Background())
               // ...
             }
@@ -1950,7 +1998,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               var s pins.PinnedSettings
               err := c.SettingsPricePinningUpdate(context.Background(), s)
               // ...
@@ -1992,7 +2040,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               err := c.SyncerConnect("118.92.232.145:9981")
               // ...
             }
@@ -2229,7 +2277,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               fee, err := c.TxpoolRecommendedFee()
               // ...
             }
@@ -2289,7 +2337,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               w, err := c.Wallet(context.Background())
               // ...
             }
@@ -2347,7 +2395,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               events, err := c.WalletEvents(context.Background())
               // ...
             }
@@ -2389,7 +2437,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               pending, err := c.WalletPending(context.Background())
               // ...
             }
@@ -2452,7 +2500,7 @@ paths:
             )
 
             func main() {
-              c := admin.NewClient("http://localhost:9980", "your-admin-password")
+              c := admin.NewClient("http://localhost:9980/api", "your-admin-password")
               var addr types.Address
               var amount types.Currency
               id, err := c.WalletSendSiacoins(context.Background(), addr, amount, false, false)
@@ -2529,6 +2577,8 @@ components:
       $ref: "./components.yml#/components/schemas/Slab"
     Shard:
       $ref: "./components.yml#/components/schemas/Shard"
+    SlabSlice:
+      $ref: "./components.yml#/components/schemas/SlabSlice"
     MigrationState:
       $ref: "./components.yml#/components/schemas/MigrationState"
     MigrationBatch:

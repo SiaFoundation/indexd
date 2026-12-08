@@ -100,6 +100,12 @@ func (s *Store) DeleteSpaceObject(account proto.Account, key types.PublicKey, ob
 // deleteSpaceObject removes an object from the space. Held objects return
 // slabs.ErrObjectHeld unless ignoreHold is set.
 func (s *Store) deleteSpaceObject(ctx context.Context, tx *txn, id, ownerID int64, objectKey types.Hash256, ignoreHold bool) error {
+	if ignoreHold {
+		if err := resumePruning(ctx, tx, ownerID); err != nil {
+			return err
+		}
+	}
+
 	var objectID int64
 	err := tx.QueryRow(ctx, `SELECT id FROM space_objects WHERE space_id = $1 AND object_key = $2 FOR UPDATE`, id, sqlHash256(objectKey)).Scan(&objectID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -124,12 +130,8 @@ func (s *Store) deleteSpaceObject(ctx context.Context, tx *txn, id, ownerID int6
 	if _, err := tx.Exec(ctx, `UPDATE space_object_events SET was_deleted = TRUE, updated_at = NULL
  WHERE space_id = $1 AND object_key = $2`, id, sqlHash256(objectKey)); err != nil {
 		return err
-	} else if err := s.unpinSpaceSlabs(ctx, tx, id, ownerID, slabIDs); err != nil {
-		return err
-	} else if ignoreHold {
-		return resumePruning(ctx, tx, ownerID)
 	}
-	return nil
+	return s.unpinSpaceSlabs(ctx, tx, id, ownerID, slabIDs)
 }
 
 // DeleteSpace removes a space, its objects, memberships, and invitations.
