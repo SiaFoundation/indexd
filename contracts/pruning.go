@@ -220,22 +220,36 @@ func (cm *ContractManager) backfillContractTrash(ctx context.Context, contractID
 // returns the batch's offset and the revision the roots belong to.
 func (cm *ContractManager) fetchContractRoots(ctx context.Context, lc *LockedContract, end, batchSize uint64) (offset uint64, roots []types.Hash256, fc types.V2FileContract, err error) {
 	var length uint64
-	err = cm.rev.WithRevision(ctx, lc, func(rev rhp.ContractRevision) (rhp.ContractRevision, proto.Usage, error) {
-		fc = rev.Revision
-		batchEnd := min(end, fc.Filesize/proto.SectorSize)
-		length = min(batchSize, batchEnd)
-		offset = batchEnd - length
-		if length == 0 {
-			return rev, proto.Usage{}, nil
+	fetch := func() error {
+		return cm.rev.WithRevision(ctx, lc, func(rev rhp.ContractRevision) (rhp.ContractRevision, proto.Usage, error) {
+			fc = rev.Revision
+			batchEnd := min(end, fc.Filesize/proto.SectorSize)
+			length = min(batchSize, batchEnd)
+			offset = batchEnd - length
+			if length == 0 {
+				// hosts reject empty requests before checking the signature,
+				// so a stale revision can't be detected here
+				return rev, proto.Usage{}, nil
+			}
+			res, err := cm.client.SectorRoots(ctx, cm.signer, cm.chain, rev, offset, length)
+			if err != nil {
+				return rhp.ContractRevision{}, proto.Usage{}, err
+			}
+			roots = res.Roots
+			rev.Revision = res.Revision
+			return rev, res.Usage, nil
+		})
+	}
+
+	err = fetch()
+	if err == nil && length == 0 {
+		// a local revision without roots might be stale, sync it with the
+		// host before treating the contract as empty
+		if err := cm.rev.SyncRevision(ctx, lc); err != nil {
+			return 0, nil, types.V2FileContract{}, fmt.Errorf("failed to sync empty contract revision: %w", err)
 		}
-		res, err := cm.client.SectorRoots(ctx, cm.signer, cm.chain, rev, offset, length)
-		if err != nil {
-			return rhp.ContractRevision{}, proto.Usage{}, err
-		}
-		roots = res.Roots
-		rev.Revision = res.Revision
-		return rev, res.Usage, nil
-	})
+		err = fetch()
+	}
 	if err != nil {
 		return 0, nil, types.V2FileContract{}, fmt.Errorf("failed to fetch contract sectors: %w", err)
 	} else if uint64(len(roots)) != length {

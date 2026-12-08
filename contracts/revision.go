@@ -159,6 +159,25 @@ func (rm *RevisionManager) syncRevision(ctx context.Context, contractID types.Fi
 	return resp.Contract, resp.Renewed, nil
 }
 
+// SyncRevision fetches the latest revision of the specified locked contract
+// from the host and updates the local revision.
+func (rm *RevisionManager) SyncRevision(ctx context.Context, lc *LockedContract) error {
+	contract, renewed, err := rm.store.ContractRevision(lc.id)
+	if err != nil {
+		return fmt.Errorf("failed to fetch contract revision: %w", err)
+	} else if renewed {
+		return ErrContractRenewed
+	}
+
+	_, renewed, err = rm.syncRevision(ctx, lc.id, contract.Revision)
+	if err != nil {
+		return fmt.Errorf("failed to sync revision: %w", err)
+	} else if renewed {
+		return ErrContractRenewed
+	}
+	return nil
+}
+
 // WithRevision retrieves the current revision of the specified locked contract
 // from the database and executes the provided revise function with it. If the
 // host reports an invalid signature, suggesting the local revision is out of
