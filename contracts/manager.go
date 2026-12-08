@@ -18,13 +18,15 @@ import (
 )
 
 const (
-	oneTB               = 1 << 40                                   // 1TB
+	oneHundredGB        = 100 << 30                                 // 100GB
 	minRemainingStorage = (10 * 1 << 30) / uint64(proto.SectorSize) // 10GB
 	maxContractSize     = 10 * 1 << 40                              // 10TB
 
 	fundTimeout  = 2 * time.Minute
 	pinTimeout   = 2 * time.Minute
-	pruneTimeout = 2 * time.Minute
+	pruneTimeout = 5 * time.Minute
+
+	pruneConcurrency = 10
 
 	pruneIntervalSuccess = 24 * time.Hour
 	pruneIntervalFailure = 3 * time.Hour
@@ -282,7 +284,7 @@ func WithPruneIntervalSuccess(interval time.Duration) ContractManagerOpt {
 }
 
 // WithSectorRootsBatchSize sets the batch size for fetching sector roots.
-// The default is 1TB worth of sectors.
+// The default is 100GB worth of sectors.
 func WithSectorRootsBatchSize(batchSize uint64) ContractManagerOpt {
 	if batchSize < 1 {
 		panic("sector roots batch size must be at least 1") // developer error
@@ -489,7 +491,7 @@ func newContractManager(renterKey types.PublicKey, accounts AccountManager, acco
 		pruneIntervalFailure:              3 * time.Hour,      // 3 hours
 		revisionBroadcastInterval:         7 * 24 * time.Hour, // 1 week,
 		syncPollInterval:                  time.Minute,
-		sectorRootsBatchSize:              oneTB / proto.SectorSize, // 1TB worth of sectors
+		sectorRootsBatchSize:              oneHundredGB / proto.SectorSize, // 100GB worth of sectors
 	}
 	for _, opt := range opts {
 		opt(cm)
