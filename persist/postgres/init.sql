@@ -813,16 +813,9 @@ AFTER DELETE ON slabs FOR EACH ROW
 WHEN (OLD.unrecoverable_reason IS NOT NULL OR slab_is_stuck(OLD.consecutive_failed_repairs, OLD.unrecoverable_reason IS NOT NULL))
 EXECUTE FUNCTION slabs_maintain_repair_stats();
 
-CREATE FUNCTION queue_slab_republish(digest BYTEA) RETURNS VOID AS $$
-BEGIN
-    INSERT INTO slab_republish_queue (slab_digest) VALUES (digest);
-END;
-$$ LANGUAGE plpgsql;
-
--- queue the republish so it runs after the flip commits and sees racing pins
 CREATE FUNCTION slabs_queue_republish() RETURNS TRIGGER AS $$
 BEGIN
-    PERFORM queue_slab_republish(NEW.digest);
+    INSERT INTO slab_republish_queue (slab_digest) VALUES (NEW.digest);
     RETURN NULL;
 END;
 $$ LANGUAGE plpgsql;

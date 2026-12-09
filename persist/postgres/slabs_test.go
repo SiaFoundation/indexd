@@ -287,48 +287,37 @@ func (s *Store) assertObjectEvents(t testing.TB, account proto.Account, space ty
 	s.drainSlabEvents(t)
 
 	objectEvents := s.listEvents(t, account, cursors.personal)
-	if len(objectEvents) != len(keys) {
-		t.Fatal("objects: unexpected", len(objectEvents))
+	spaceEvents, err := s.ListSpaceObjects(account, space, cursors.space, 10)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, e := range objectEvents {
-		if !slices.Contains(keys, e.Key) || e.Deleted || e.Object == nil || e.Unrecoverable != unrecoverable {
-			t.Fatal("objects: unexpected", e.Key, e.Deleted, e.Object == nil, e.Unrecoverable)
+	for name, events := range map[string][]slabs.ObjectEvent{"objects": objectEvents, "space objects": spaceEvents} {
+		if len(events) != len(keys) {
+			t.Fatal(name, "unexpected", len(events))
+		}
+		for _, e := range events {
+			if !slices.Contains(keys, e.Key) || e.Deleted || e.Object == nil || e.Unrecoverable != unrecoverable {
+				t.Fatal(name, "unexpected", e.Key, e.Deleted, e.Object == nil, e.Unrecoverable)
+			}
 		}
 	}
 
 	slablessEvents, err := s.ListObjectsWithoutSlabs(account, cursors.personal, 10)
 	if err != nil {
 		t.Fatal(err)
-	} else if len(slablessEvents) != len(keys) {
-		t.Fatal("objects without slabs: unexpected", len(slablessEvents))
 	}
-	for _, e := range slablessEvents {
-		if !slices.Contains(keys, e.Key) || e.Deleted || e.Object == nil || e.Unrecoverable != unrecoverable {
-			t.Fatal("objects without slabs: unexpected", e.Key, e.Deleted, e.Object == nil, e.Unrecoverable)
-		}
-	}
-
-	spaceEvents, err := s.ListSpaceObjects(account, space, cursors.space, 10)
-	if err != nil {
-		t.Fatal(err)
-	} else if len(spaceEvents) != len(keys) {
-		t.Fatal("space objects: unexpected", len(spaceEvents))
-	}
-	for _, e := range spaceEvents {
-		if !slices.Contains(keys, e.Key) || e.Deleted || e.Object == nil || e.Unrecoverable != unrecoverable {
-			t.Fatal("space objects: unexpected", e.Key, e.Deleted, e.Object == nil, e.Unrecoverable)
-		}
-	}
-
 	slablessSpaceEvents, err := s.ListSpaceObjectsWithoutSlabs(account, space, cursors.space, 10)
 	if err != nil {
 		t.Fatal(err)
-	} else if len(slablessSpaceEvents) != len(keys) {
-		t.Fatal("space objects without slabs: unexpected", len(slablessSpaceEvents))
 	}
-	for _, e := range slablessSpaceEvents {
-		if !slices.Contains(keys, e.Key) || e.Deleted || e.Object == nil || e.Unrecoverable != unrecoverable {
-			t.Fatal("space objects without slabs: unexpected", e.Key, e.Deleted, e.Object == nil, e.Unrecoverable)
+	for name, events := range map[string][]slabs.ObjectEventWithoutSlabs{"objects without slabs": slablessEvents, "space objects without slabs": slablessSpaceEvents} {
+		if len(events) != len(keys) {
+			t.Fatal(name, "unexpected", len(events))
+		}
+		for _, e := range events {
+			if !slices.Contains(keys, e.Key) || e.Deleted || e.Object == nil || e.Unrecoverable != unrecoverable {
+				t.Fatal(name, "unexpected", e.Key, e.Deleted, e.Object == nil, e.Unrecoverable)
+			}
 		}
 	}
 
@@ -539,10 +528,7 @@ func TestMarkSlabUnrecoverable(t *testing.T) {
 	store.assertNoObjectEvent(t, account, space, &cursors)
 	store.assertObjectEvents(t, other, otherSpace, &otherCursors, true, objectA.ID())
 
-	// a mark that has not committed is invisible to a pin of the same slab, so
-	// the pin publishes the old state. The drain republishes the object after
-	// the cursor the client saved for it, which holds because the pin wrote its
-	// slab references and its unpublished event in one transaction
+	// a pin racing an uncommitted mark publishes the old state, the drain republishes it after the client's cursor
 	markTx, err := store.pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)

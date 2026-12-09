@@ -330,18 +330,16 @@ func (s *Store) DeleteObject(account proto.Account, objectKey types.Hash256) err
 			return fmt.Errorf("failed to get object id: %w", err)
 		}
 
-		// lock the object's slabs before touching its event row
-		rows, err := tx.Query(ctx, `SELECT DISTINCT s.id FROM slabs s
-INNER JOIN object_slabs os ON (os.slab_digest = s.digest)
-WHERE os.object_id = $1`, objectID)
+		rows, err := tx.Query(ctx, `SELECT s.id FROM slabs s
+WHERE EXISTS (SELECT 1 FROM object_slabs os WHERE os.object_id = $1 AND os.slab_digest = s.digest)
+ORDER BY s.digest
+FOR UPDATE OF s`, objectID)
 		if err != nil {
-			return fmt.Errorf("failed to query object slabs: %w", err)
+			return fmt.Errorf("failed to lock object slabs: %w", err)
 		}
 		objectSlabIDs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 		if err != nil {
 			return fmt.Errorf("failed to collect object slab ids: %w", err)
-		} else if err := lockSlabs(ctx, tx, objectSlabIDs); err != nil {
-			return err
 		}
 
 		_, err = tx.Exec(ctx, `DELETE FROM objects WHERE id = $1`, objectID)
@@ -357,11 +355,11 @@ WHERE os.object_id = $1`, objectID)
 		}
 
 		// unpin the object's slabs that are no longer referenced by any of
-		// the account's objects. The slab locks serialize concurrent
+		// the account's objects; the locking inside serializes concurrent
 		// deletions of objects sharing a slab, which could otherwise each
 		// still see the other's object and leave the shared slab pinned
 		// forever
-		return s.unpinLockedUnreferencedSlabs(ctx, tx, accountID, objectSlabIDs, nil)
+		return s.unpinUnreferencedSlabs(ctx, tx, accountID, objectSlabIDs, nil)
 	})
 }
 
@@ -651,13 +649,13 @@ func (s *Store) RepublishPendingSlabEvents(ctx context.Context) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			DELETE FROM slab_republish_queue
-			WHERE id IN (
+			WHERE id = ANY(ARRAY(
 				SELECT id
 				FROM slab_republish_queue
 				ORDER BY id
 				LIMIT $1
 				FOR UPDATE SKIP LOCKED
-			)
+			))
 			RETURNING slab_digest`, slabRepublishBatchSize)
 		if err != nil {
 			return fmt.Errorf("failed to claim queued slabs: %w", err)
@@ -672,7 +670,7 @@ func (s *Store) RepublishPendingSlabEvents(ctx context.Context) error {
 		// personal events are locked before space events, like UnblockObject does
 		if _, err := tx.Exec(ctx, `
 			UPDATE object_events SET updated_at = NULL
-			WHERE updated_at IS NOT NULL AND (account_id, object_key) IN (
+			WHERE updated_at IS NOT NULL AND NOT was_deleted AND (account_id, object_key) IN (
 				SELECT o.account_id, o.object_key
 				FROM object_slabs os
 				INNER JOIN objects o ON os.object_id = o.id
@@ -681,7 +679,7 @@ func (s *Store) RepublishPendingSlabEvents(ctx context.Context) error {
 			return fmt.Errorf("failed to republish object events: %w", err)
 		} else if _, err := tx.Exec(ctx, `
 			UPDATE space_object_events SET updated_at = NULL
-			WHERE updated_at IS NOT NULL AND (space_id, object_key) IN (
+			WHERE updated_at IS NOT NULL AND NOT was_deleted AND (space_id, object_key) IN (
 				SELECT o.space_id, o.object_key
 				FROM space_object_slabs os
 				INNER JOIN space_objects o ON os.object_id = o.id
