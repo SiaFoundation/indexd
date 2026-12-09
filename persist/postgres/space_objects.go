@@ -141,7 +141,7 @@ func (s *Store) DeleteSpace(account proto.Account, key types.PublicKey) error {
 
 // ListSpaceObjects returns published object changes after cursor. Read access is required.
 func (s *Store) ListSpaceObjects(account proto.Account, key types.PublicKey, cursor slabs.Cursor, limit int) (events []slabs.ObjectEvent, err error) {
-	err = s.transactionWithOptions(pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx *txn) error {
+	err = s.transaction(func(ctx context.Context, tx *txn) error {
 		id, _, _, err := spaceAccess(ctx, tx, account, key, spaces.Read, true)
 		if err != nil {
 			return err
