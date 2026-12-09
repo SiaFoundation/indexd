@@ -690,6 +690,11 @@ func TestRepublishPendingSlabEvents(t *testing.T) {
 		t.Fatal("the drain did not wait for the event row")
 	}
 
+	// the waiting drain has not locked the space event yet
+	if _, err := lockTx.Exec(t.Context(), `SELECT object_key FROM space_object_events WHERE object_key = $1 FOR UPDATE NOWAIT`, sqlHash256(objectA.ID())); err != nil {
+		t.Fatal(err)
+	}
+
 	// an object on another slab is published while the drain waits
 	healthy := newTestSlab(host)
 	store.pinTestSlabs(t, account, healthy)

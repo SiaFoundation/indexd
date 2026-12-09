@@ -648,36 +648,49 @@ func (s *Store) publishObjectEvents(limit int) error {
 // RepublishPendingSlabEvents republishes the events of the objects referencing
 // queued slabs, draining at most one batch.
 func (s *Store) RepublishPendingSlabEvents(ctx context.Context) error {
-	_, err := s.pool.Exec(ctx, `
-		WITH batch AS MATERIALIZED (
-			SELECT id, slab_digest
-			FROM slab_republish_queue
-			ORDER BY id
-			LIMIT $1
-			FOR UPDATE SKIP LOCKED
-		), claimed AS (
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
 			DELETE FROM slab_republish_queue
-			WHERE id IN (SELECT id FROM batch)
-		), personal AS (
+			WHERE id IN (
+				SELECT id
+				FROM slab_republish_queue
+				ORDER BY id
+				LIMIT $1
+				FOR UPDATE SKIP LOCKED
+			)
+			RETURNING slab_digest`, slabRepublishBatchSize)
+		if err != nil {
+			return fmt.Errorf("failed to claim queued slabs: %w", err)
+		}
+		digests, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+		if err != nil {
+			return fmt.Errorf("failed to collect queued slabs: %w", err)
+		} else if len(digests) == 0 {
+			return nil
+		}
+
+		// personal events are locked before space events, like UnblockObject does
+		if _, err := tx.Exec(ctx, `
 			UPDATE object_events SET updated_at = NULL
 			WHERE updated_at IS NOT NULL AND (account_id, object_key) IN (
 				SELECT o.account_id, o.object_key
 				FROM object_slabs os
 				INNER JOIN objects o ON os.object_id = o.id
-				WHERE os.slab_digest IN (SELECT slab_digest FROM batch)
-			)
-		)
-		UPDATE space_object_events SET updated_at = NULL
-		WHERE updated_at IS NOT NULL AND (space_id, object_key) IN (
-			SELECT o.space_id, o.object_key
-			FROM space_object_slabs os
-			INNER JOIN space_objects o ON os.object_id = o.id
-			WHERE os.slab_digest IN (SELECT slab_digest FROM batch)
-		)`, slabRepublishBatchSize)
-	if err != nil {
-		return fmt.Errorf("failed to republish pending slab events: %w", err)
-	}
-	return nil
+				WHERE os.slab_digest = ANY($1)
+			)`, digests); err != nil {
+			return fmt.Errorf("failed to republish object events: %w", err)
+		} else if _, err := tx.Exec(ctx, `
+			UPDATE space_object_events SET updated_at = NULL
+			WHERE updated_at IS NOT NULL AND (space_id, object_key) IN (
+				SELECT o.space_id, o.object_key
+				FROM space_object_slabs os
+				INNER JOIN space_objects o ON os.object_id = o.id
+				WHERE os.slab_digest = ANY($1)
+			)`, digests); err != nil {
+			return fmt.Errorf("failed to republish space object events: %w", err)
+		}
+		return nil
+	})
 }
 
 func accountID(ctx context.Context, tx *txn, account proto.Account) (int64, bool, error) {
