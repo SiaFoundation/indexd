@@ -99,7 +99,7 @@ func (s *Store) ListObjects(account proto.Account, cursor slabs.Cursor, limit in
 			return err
 		}
 
-		page, eventByID, err := listObjectEvents(ctx, tx, accountID, cursor, limit)
+		page, eventByID, err := listObjectEvents(ctx, tx, accountID, cursor, limit, false)
 		if err != nil {
 			return err
 		}
@@ -137,14 +137,19 @@ func (s *Store) ListObjects(account proto.Account, cursor slabs.Cursor, limit in
 
 // ListObjectsWithoutSlabs lists object events without their slabs, which are
 // paginated separately with ObjectSlabs.
-func (s *Store) ListObjectsWithoutSlabs(account proto.Account, cursor slabs.Cursor, limit int) (events []slabs.ObjectEventWithoutSlabs, err error) {
+func (s *Store) ListObjectsWithoutSlabs(account proto.Account, cursor slabs.Cursor, limit int, opts ...slabs.ListObjectsOpt) (events []slabs.ObjectEventWithoutSlabs, err error) {
+	var listOpts slabs.ListObjectsOptions
+	for _, opt := range opts {
+		opt(&listOpts)
+	}
+
 	err = s.transaction(func(ctx context.Context, tx *txn) error {
 		accountID, _, err := accountID(ctx, tx, account)
 		if err != nil {
 			return err
 		}
 
-		events, _, err = listObjectEvents(ctx, tx, accountID, cursor, limit)
+		events, _, err = listObjectEvents(ctx, tx, accountID, cursor, limit, listOpts.IncludeBlocked)
 		return err
 	})
 	return
@@ -152,17 +157,19 @@ func (s *Store) ListObjectsWithoutSlabs(account proto.Account, cursor slabs.Curs
 
 // listObjectEvents returns the page of object events selected by the cursor
 // and the index of each non-deleted event's object keyed by its database ID,
-// so the objects' slabs can be loaded separately.
-func listObjectEvents(ctx context.Context, tx *txn, accountID int64, cursor slabs.Cursor, limit int) (events []slabs.ObjectEventWithoutSlabs, eventByID map[int64]int, err error) {
+// so the objects' slabs can be loaded separately. Blocked objects are omitted
+// unless includeBlocked is set.
+func listObjectEvents(ctx context.Context, tx *txn, accountID int64, cursor slabs.Cursor, limit int, includeBlocked bool) (events []slabs.ObjectEventWithoutSlabs, eventByID map[int64]int, err error) {
 	rows, err := tx.Query(ctx, `
-		SELECT object_key, was_deleted, updated_at
+		SELECT oe.object_key, oe.was_deleted, b.object_key IS NOT NULL AS blocked, oe.updated_at
 		FROM object_events oe
+		LEFT JOIN blocked_objects b ON b.object_key = oe.object_key
 		WHERE oe.account_id = $1
 		  AND (oe.updated_at, oe.object_key) > ($2, $3)
-		  AND NOT EXISTS (SELECT 1 FROM blocked_objects b WHERE b.object_key = oe.object_key)
+		  AND ($5::boolean OR b.object_key IS NULL)
 		ORDER BY oe.updated_at ASC, oe.object_key ASC
 		LIMIT $4
-	`, accountID, cursor.After, sqlHash256(cursor.Key), limit)
+	`, accountID, cursor.After, sqlHash256(cursor.Key), limit, includeBlocked)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to query object events: %w", err)
 	}
@@ -687,7 +694,7 @@ func scanObject(row pgx.CollectableRow) (obj dbObject, err error) {
 }
 
 func scanObjectEvent(row pgx.CollectableRow) (event slabs.ObjectEventWithoutSlabs, _ error) {
-	err := row.Scan((*sqlHash256)(&event.Key), &event.Deleted, &event.UpdatedAt)
+	err := row.Scan((*sqlHash256)(&event.Key), &event.Deleted, &event.Blocked, &event.UpdatedAt)
 	return event, err
 }
 

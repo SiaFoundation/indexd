@@ -150,6 +150,13 @@ paths:
           schema:
             type: boolean
             default: true
+        - name: includeblocked
+          in: query
+          description: >-
+            Whether to include blocked objects, marked with `blocked`. Their slab slices cannot be fetched, but they can be deleted unless they are under a preservation hold. Requires `includeslabs=false`.
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           description: A list of object events
@@ -805,6 +812,13 @@ paths:
           schema:
             type: boolean
             default: true
+        - name: includeblocked
+          in: query
+          description: >-
+            Whether to include blocked objects, marked with `blocked`. Their slab slices cannot be fetched, but they can be deleted unless they are under a preservation hold. Requires `includeslabs=false`.
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           description: A page of object events

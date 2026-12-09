@@ -171,7 +171,7 @@ func (s *Store) ListSpaceObjects(account proto.Account, key types.PublicKey, cur
 		if err != nil {
 			return err
 		}
-		page, ids, err := listSpaceObjectEvents(ctx, tx, id, cursor, limit)
+		page, ids, err := listSpaceObjectEvents(ctx, tx, id, cursor, limit, false)
 		if err != nil {
 			return err
 		}
@@ -200,13 +200,18 @@ func (s *Store) ListSpaceObjects(account proto.Account, key types.PublicKey, cur
 }
 
 // ListSpaceObjectsWithoutSlabs returns published object changes without slab slices. Read access is required.
-func (s *Store) ListSpaceObjectsWithoutSlabs(account proto.Account, key types.PublicKey, cursor slabs.Cursor, limit int) (events []slabs.ObjectEventWithoutSlabs, err error) {
+func (s *Store) ListSpaceObjectsWithoutSlabs(account proto.Account, key types.PublicKey, cursor slabs.Cursor, limit int, opts ...slabs.ListObjectsOpt) (events []slabs.ObjectEventWithoutSlabs, err error) {
+	var listOpts slabs.ListObjectsOptions
+	for _, opt := range opts {
+		opt(&listOpts)
+	}
+
 	err = s.transaction(func(ctx context.Context, tx *txn) error {
 		id, _, _, err := spaceAccess(ctx, tx, account, key, spaces.Read, true)
 		if err != nil {
 			return err
 		}
-		events, _, err = listSpaceObjectEvents(ctx, tx, id, cursor, limit)
+		events, _, err = listSpaceObjectEvents(ctx, tx, id, cursor, limit, listOpts.IncludeBlocked)
 		return err
 	})
 	return
@@ -367,18 +372,16 @@ func loadSpaceObjectSlabs(ctx context.Context, tx *txn, objects map[int64]*[]sla
 	return collectObjectSlabs(ctx, tx, rows, objects)
 }
 
-func listSpaceObjectEvents(ctx context.Context, tx *txn, spaceID int64, cursor slabs.Cursor, limit int) (events []slabs.ObjectEventWithoutSlabs, ids map[int64]int, err error) {
-	rows, err := tx.Query(ctx, `SELECT object_key, was_deleted, updated_at FROM space_object_events e
- WHERE space_id = $1 AND (updated_at, object_key) > ($2, $3)
- AND NOT EXISTS (SELECT 1 FROM blocked_objects b WHERE b.object_key = e.object_key)
- ORDER BY updated_at, object_key LIMIT $4`, spaceID, cursor.After, sqlHash256(cursor.Key), limit)
+func listSpaceObjectEvents(ctx context.Context, tx *txn, spaceID int64, cursor slabs.Cursor, limit int, includeBlocked bool) (events []slabs.ObjectEventWithoutSlabs, ids map[int64]int, err error) {
+	rows, err := tx.Query(ctx, `SELECT e.object_key, e.was_deleted, b.object_key IS NOT NULL AS blocked, e.updated_at FROM space_object_events e
+ LEFT JOIN blocked_objects b ON b.object_key = e.object_key
+ WHERE e.space_id = $1 AND (e.updated_at, e.object_key) > ($2, $3)
+ AND ($5::boolean OR b.object_key IS NULL)
+ ORDER BY e.updated_at, e.object_key LIMIT $4`, spaceID, cursor.After, sqlHash256(cursor.Key), limit, includeBlocked)
 	if err != nil {
 		return nil, nil, err
 	}
-	events, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (event slabs.ObjectEventWithoutSlabs, err error) {
-		err = row.Scan((*sqlHash256)(&event.Key), &event.Deleted, &event.UpdatedAt)
-		return
-	})
+	events, err = pgx.CollectRows(rows, scanObjectEvent)
 	if err != nil {
 		return nil, nil, err
 	}

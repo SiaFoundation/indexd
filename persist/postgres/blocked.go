@@ -41,7 +41,8 @@ func objectHeld(ctx context.Context, tx *txn, objectKey types.Hash256) (held boo
 // BlockObject adds the given object key to the blocklist. If the key is already
 // blocked its reason is updated. A non-nil preserveUntil places a preservation
 // hold on the object until that time. Blocking an already blocked key never
-// shortens or clears an existing hold.
+// shortens or clears an existing hold. Newly blocking a key republishes its
+// object events.
 func (s *Store) BlockObject(objectKey types.Hash256, reason string, preserveUntil *time.Time) error {
 	return s.transaction(func(ctx context.Context, tx *txn) error {
 		// lock the key's objects so deletions see the hold
@@ -53,19 +54,43 @@ func (s *Store) BlockObject(objectKey types.Hash256, reason string, preserveUnti
 			}
 		}
 
-		// GREATEST ignores NULLs, keeping the later hold
-		_, err := tx.Exec(ctx, `
+		// GREATEST ignores NULLs, keeping the later hold. xmax is non-zero
+		// if the row already existed.
+		var alreadyBlocked bool
+		err := tx.QueryRow(ctx, `
 			INSERT INTO blocked_objects (object_key, reason, preserve_until)
 			VALUES ($1, $2, $3)
 			ON CONFLICT (object_key) DO UPDATE SET
 				reason = EXCLUDED.reason,
 				preserve_until = GREATEST(blocked_objects.preserve_until, EXCLUDED.preserve_until)
-		`, sqlHash256(objectKey), reason, preserveUntil)
+			RETURNING (xmax <> 0)
+		`, sqlHash256(objectKey), reason, preserveUntil).Scan(&alreadyBlocked)
 		if err != nil {
 			return fmt.Errorf("failed to block object: %w", err)
+		} else if alreadyBlocked {
+			return nil // already published as blocked
 		}
-		return nil
+		return unpublishObjectEvents(ctx, tx, objectKey)
 	})
+}
+
+// unpublishObjectEvents clears the position of the key's object events so the
+// publisher republishes them.
+func unpublishObjectEvents(ctx context.Context, tx *txn, objectKey types.Hash256) error {
+	if _, err := tx.Exec(ctx, `
+		UPDATE object_events
+		SET updated_at = NULL
+		WHERE object_key = $1
+	`, sqlHash256(objectKey)); err != nil {
+		return fmt.Errorf("failed to unpublish object events: %w", err)
+	} else if _, err := tx.Exec(ctx, `
+		UPDATE space_object_events
+		SET updated_at = NULL
+		WHERE object_key = $1
+	`, sqlHash256(objectKey)); err != nil {
+		return fmt.Errorf("failed to unpublish space object events: %w", err)
+	}
+	return nil
 }
 
 // UnblockObject removes an object key from the blocklist. Unblocking a key that
@@ -78,18 +103,7 @@ func (s *Store) UnblockObject(objectKey types.Hash256) error {
 		} else if res.RowsAffected() == 0 {
 			return nil // nothing was blocked, so there is no event to republish
 		}
-
-		// unpublish the event so clients that already paged past the object
-		// pick it up again once the publisher gives it a new position
-		if _, err := tx.Exec(ctx, `
-			UPDATE object_events
-			SET updated_at = NULL
-			WHERE object_key = $1
-		`, sqlHash256(objectKey)); err != nil {
-			return fmt.Errorf("failed to unpublish object events: %w", err)
-		}
-		_, err = tx.Exec(ctx, `UPDATE space_object_events SET updated_at = NULL WHERE object_key = $1`, sqlHash256(objectKey))
-		return err
+		return unpublishObjectEvents(ctx, tx, objectKey)
 	})
 }
 
