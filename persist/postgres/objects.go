@@ -650,14 +650,14 @@ func (s *Store) publishObjectEvents(limit int) error {
 func (s *Store) RepublishPendingSlabEvents(ctx context.Context) error {
 	_, err := s.pool.Exec(ctx, `
 		WITH batch AS MATERIALIZED (
-			SELECT ctid, slab_digest
+			SELECT id, slab_digest
 			FROM slab_republish_queue
-			ORDER BY slab_digest
+			ORDER BY id
 			LIMIT $1
 			FOR UPDATE SKIP LOCKED
 		), claimed AS (
 			DELETE FROM slab_republish_queue
-			WHERE ctid IN (SELECT ctid FROM batch)
+			WHERE id IN (SELECT id FROM batch)
 		), personal AS (
 			UPDATE object_events SET updated_at = NULL
 			WHERE updated_at IS NOT NULL AND (account_id, object_key) IN (

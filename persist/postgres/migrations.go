@@ -763,11 +763,10 @@ ALTER TABLE accounts
 	func(ctx context.Context, tx *txn, log *zap.Logger) error {
 		_, err := tx.Exec(ctx, `
 CREATE INDEX slabs_unrecoverable_idx ON slabs(digest) WHERE unrecoverable_reason IS NOT NULL;
-CREATE TABLE slab_republish_queue (slab_digest BYTEA PRIMARY KEY);
+CREATE TABLE slab_republish_queue (id BIGSERIAL PRIMARY KEY, slab_digest BYTEA NOT NULL);
 CREATE FUNCTION queue_slab_republish(digest BYTEA) RETURNS VOID AS $$
 BEGIN
-    INSERT INTO slab_republish_queue (slab_digest) VALUES (digest)
-    ON CONFLICT (slab_digest) DO UPDATE SET slab_digest = EXCLUDED.slab_digest;
+    INSERT INTO slab_republish_queue (slab_digest) VALUES (digest);
 END;
 $$ LANGUAGE plpgsql;
 CREATE FUNCTION slabs_queue_republish() RETURNS TRIGGER AS $$

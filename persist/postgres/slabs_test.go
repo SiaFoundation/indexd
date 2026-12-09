@@ -628,8 +628,8 @@ func TestMarkSlabUnrecoverable(t *testing.T) {
 }
 
 // TestRepublishPendingSlabEvents asserts the drain does not hold up ordinary
-// publishing, leaves its work behind when it fails and skips a slab whose flip
-// has not committed.
+// publishing, leaves its work behind when it fails and republishes a flip once
+// it commits.
 func TestRepublishPendingSlabEvents(t *testing.T) {
 	store := initPostgres(t, zap.NewNop())
 
@@ -727,8 +727,7 @@ func TestRepublishPendingSlabEvents(t *testing.T) {
 	cursor = slabs.Cursor{After: events[0].UpdatedAt, Key: events[0].Key}
 
 	// a slab queued by a migration and then revived in a transaction that has
-	// not committed is skipped, so the revive is not lost to a republish of the
-	// old state
+	// not committed republishes the old state, the revive follows once it commits
 	if err := store.RecordSlabMigrated(markedIDs[0]); err != nil {
 		t.Fatal(err)
 	}
@@ -741,14 +740,17 @@ func TestRepublishPendingSlabEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.drainSlabEvents(t)
-	assertPending(1)
-	if events := store.listEvents(t, account, cursor); len(events) != 0 {
-		t.Fatal("unexpected", len(events))
+	assertPending(0)
+	events = store.listEvents(t, account, cursor)
+	if len(events) != 1 || events[0].Key != objectA.ID() || !events[0].Unrecoverable {
+		t.Fatal("unexpected", events)
 	}
+	cursor = slabs.Cursor{After: events[0].UpdatedAt, Key: events[0].Key}
 
 	if err := flipTx.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	assertPending(2)
 	store.drainSlabEvents(t)
 	assertPending(0)
 	if events := store.listEvents(t, account, cursor); len(events) != 1 || events[0].Key != objectA.ID() || events[0].Unrecoverable {
@@ -826,6 +828,62 @@ func TestPinObjectDuringMark(t *testing.T) {
 		} else if e.Deleted || e.Object == nil || !e.Unrecoverable {
 			t.Fatal("unexpected", e.Key, e.Deleted, e.Object == nil, e.Unrecoverable)
 		}
+	}
+}
+
+// TestRepinningDuringRepublish asserts repinning a slab does not wait for a drain
+// that claimed the slab and is stuck on an event row.
+func TestRepinningDuringRepublish(t *testing.T) {
+	store := initPostgres(t, zap.NewNop())
+
+	// pin an object on a slab and publish its event
+	account := proto.Account{1}
+	store.addTestAccount(t, types.PublicKey(account))
+	host := store.addTestHost(t)
+	store.addTestContract(t, host)
+	slab := newTestSlab(host)
+	slabID := store.pinTestSlabs(t, account, slab)[0]
+	obj := store.pinRandomObject(t, account, []slabs.SlabSlice{slab.Slice(0, 100)})
+	store.publishEvents(t)
+
+	// marking the slab queues it for the drain
+	if err := store.MarkSlabUnrecoverable(slabID, "shard root mismatch"); err != nil {
+		t.Fatal(err)
+	}
+
+	// hold the object's event row, like an in-flight pin or delete would
+	lockTx, err := store.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lockTx.Rollback(t.Context()) }()
+	if _, err := lockTx.Exec(t.Context(), `SELECT object_key FROM object_events WHERE object_key = $1 FOR UPDATE`, sqlHash256(obj.ID())); err != nil {
+		t.Fatal(err)
+	}
+
+	// the drain claims the slab's queue row and waits for the event row
+	drained := make(chan error, 1)
+	go func() { drained <- store.RepublishPendingSlabEvents(t.Context()) }()
+	t.Cleanup(func() { <-drained })
+	if !store.waitBlockedBy(t, lockTx, true) {
+		t.Fatal("the drain did not wait for the event row")
+	}
+
+	// repinning the slab queues it again while the drain still holds its row
+	repinned := make(chan error, 1)
+	go func() {
+		_, err := store.PinSlabs(account, time.Time{}, slab)
+		repinned <- err
+	}()
+	select {
+	case err := <-repinned:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		_ = lockTx.Rollback(t.Context())
+		<-repinned
+		t.Fatal("repinning waited for the drain")
 	}
 }
 
