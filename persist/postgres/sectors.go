@@ -292,7 +292,7 @@ func (s *Store) pinSlabs(ctx context.Context, tx *txn, account proto.Account, ne
 		return nil, err
 	}
 
-	hostRows, err := tx.Query(ctx, `WITH globals AS (SELECT scanned_height FROM global_settings) SELECT h.public_key FROM contracts c INNER JOIN hosts h ON c.host_id = h.id CROSS JOIN globals WHERE state IN (0,1) AND renewed_to IS NULL AND good AND proof_height > globals.scanned_height`)
+	hostRows, err := tx.Query(ctx, `WITH globals AS (SELECT scanned_height FROM global_settings) SELECT h.public_key FROM contracts c INNER JOIN hosts h ON c.host_id = h.id CROSS JOIN globals WHERE state IN (0,1) AND renewed_to IS NULL AND good AND proof_height > globals.scanned_height AND (h.last_successful_scan IS NULL OR h.settings_accepting_contracts)`)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get good hosts: %w", err)
 	}
@@ -1089,7 +1089,8 @@ func (s *Store) UnpinnedSectors(hostKey types.PublicKey, limit int) ([]types.Has
 // and returns the next cursor to resume from, or 0 once the end is reached.
 //
 // The condition for such a sector is that it's either not stored on a host or
-// it's not pinned to a good contract. Slabs marked unrecoverable are skipped.
+// it's not pinned to a good contract on a host that accepts contracts. Slabs
+// marked unrecoverable are skipped.
 //
 // NOTE: Subsequent calls to this function do not return the same slabs because
 // a minimum of 1 hour must pass between consecutive migration attempts. The
@@ -1112,12 +1113,13 @@ func (s *Store) UnhealthySlabs(cursor int64, limit int) (unhealthy []slabs.SlabI
 				SELECT sec.id
 				FROM contract_sectors_map csm
 				JOIN contracts c ON c.contract_id = csm.contract_id
+				JOIN hosts h ON h.id = c.host_id
 				CROSS JOIN LATERAL (
 					SELECT id FROM sectors
 					WHERE contract_sectors_map_id = csm.id AND id > $1
 					ORDER BY id LIMIT $2
 				) sec
-				WHERE c.good = FALSE OR c.state NOT IN (0, 1)
+				WHERE c.good = FALSE OR c.state NOT IN (0, 1) OR (h.last_successful_scan IS NOT NULL AND NOT h.settings_accepting_contracts)
 			), batch AS (
 				SELECT id FROM (SELECT id FROM lost UNION ALL SELECT id FROM bad) u
 				ORDER BY id LIMIT $2

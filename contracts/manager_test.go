@@ -20,10 +20,15 @@ func TestBlockBadHosts(t *testing.T) {
 	badHost := hosts.Host{PublicKey: types.PublicKey{2}, Usability: hosts.Usability{}, Settings: goodSettings}
 	unusedBadHost := hosts.Host{PublicKey: types.PublicKey{3}, Usability: hosts.Usability{}, Settings: goodSettings}
 
+	notAcceptingSettings := goodSettings
+	notAcceptingSettings.AcceptingContracts = false
+	notAcceptingHost := hosts.Host{PublicKey: types.PublicKey{4}, Usability: hosts.GoodUsability, Settings: notAcceptingSettings}
+
 	// add hosts to the store
 	store.addTestHost(t, goodHost)
 	store.addTestHost(t, badHost)
 	store.addTestHost(t, unusedBadHost)
+	store.addTestHost(t, notAcceptingHost)
 
 	// add settings to host manager
 	hmMock.settings[goodHost.PublicKey] = goodSettings
@@ -31,7 +36,7 @@ func TestBlockBadHosts(t *testing.T) {
 	hmMock.settings[unusedBadHost.PublicKey] = goodSettings
 
 	// form a contract with each host except the unused one
-	for _, host := range []hosts.Host{goodHost, badHost} {
+	for _, host := range []hosts.Host{goodHost, badHost, notAcceptingHost} {
 		store.addTestContract(t, host.PublicKey, true, types.FileContractID(host.PublicKey))
 	}
 
@@ -76,4 +81,7 @@ func TestBlockBadHosts(t *testing.T) {
 
 	// an unused host shouldn't be blocked
 	assertHostAndContract(unusedBadHost.PublicKey, false, nil)
+
+	// a host not accepting contracts shouldn't be blocked
+	assertHostAndContract(notAcceptingHost.PublicKey, false, nil)
 }

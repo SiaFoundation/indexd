@@ -83,7 +83,7 @@ func TestPerformContractPruningOnHost(t *testing.T) {
 
 	// h3 is bad
 	badSettings := goodSettings
-	badSettings.AcceptingContracts = false
+	badSettings.Prices.ContractPrice = types.Siacoins(2)
 	hk3 := types.PublicKey{3}
 	h3 := hosts.Host{
 		PublicKey: hk3,

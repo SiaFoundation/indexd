@@ -149,7 +149,7 @@ func TestSpacesAPI(t *testing.T) {
 			params2 := slabs.SlabPinParams{Version: 1, MinShards: 3, EncryptionKey: frand.Entropy256()}
 			for range 12 {
 				hostKey := types.GeneratePrivateKey().PublicKey()
-				store.AddTestHost(t, hosts.Host{PublicKey: hostKey})
+				store.AddTestHost(t, hosts.Host{PublicKey: hostKey, Settings: proto.HostSettings{AcceptingContracts: true}})
 				if err := store.AddFormedContract(hostKey, types.FileContractID(hostKey), types.V2FileContract{
 					HostPublicKey: hostKey, ProofHeight: 600, ExpirationHeight: 800,
 				}, types.ZeroCurrency, types.ZeroCurrency, types.ZeroCurrency, proto.Usage{}); err != nil {

@@ -87,6 +87,7 @@ func TestFundingLegacy(t *testing.T) {
 	defer cm.Close()
 
 	hs := proto.HostSettings{
+		AcceptingContracts: true,
 		Prices: proto.HostPrices{
 			EgressPrice:  types.Siacoins(1),
 			IngressPrice: types.Siacoins(1),
@@ -222,6 +223,16 @@ func TestFundingLegacy(t *testing.T) {
 		t.Fatal(err)
 	} else if len(f.calls) != 2 {
 		t.Fatal("expected two calls to fund accounts")
+	}
+
+	// hosts that don't accept contracts are only funded for reads
+	host.Settings.AcceptingContracts = false
+	f.calls = f.calls[:0]
+	s.resetNextFund(t)
+	if err := cm.FundAccounts(context.Background(), host, contractIDs, quotas, zap.NewNop()); err != nil {
+		t.Fatal(err)
+	} else if readTarget := accounts.HostReadFundTarget(host, testFundTargetBytes); len(f.calls) == 0 || !f.calls[0].target.Equals(readTarget) {
+		t.Fatalf("expected read target %v, got %+v", readTarget, f.calls)
 	}
 }
 

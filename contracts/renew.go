@@ -2,6 +2,7 @@ package contracts
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -56,8 +57,13 @@ func (cm *ContractManager) performContractRenewals(ctx context.Context, period, 
 				continue
 			}
 		}
+		err := cm.renewContract(ctx, contract, newProofHeight, log)
+		if errors.Is(err, proto.ErrNotAcceptingContracts) {
+			log.Debug("host is not accepting contracts, letting contract expire")
+			continue
+		}
 		attempted++
-		if err := cm.renewContract(ctx, contract, newProofHeight, log); err != nil {
+		if err != nil {
 			log.Error("failed to renew contract", zap.Error(err))
 			continue
 		}
@@ -76,6 +82,12 @@ func (cm *ContractManager) performContractRenewals(ctx context.Context, period, 
 }
 
 func (cm *ContractManager) renewContract(ctx context.Context, contract Contract, proofHeight uint64, log *zap.Logger) error {
+	// check the stored settings first to avoid rescanning the host
+	if host, err := cm.hosts.Host(ctx, contract.HostKey); err != nil {
+		return fmt.Errorf("failed to get host: %w", err)
+	} else if !host.Settings.AcceptingContracts {
+		return proto.ErrNotAcceptingContracts
+	}
 	return cm.hosts.WithScannedHost(ctx, contract.HostKey, func(host hosts.Host) error {
 		// calculate funding target
 		minAllowance, err := cm.ContractFundTarget(ctx, host, minAllowance)

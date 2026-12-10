@@ -249,7 +249,7 @@ func (cm *ContractManager) performContractFormation(ctx context.Context, setting
 	const batchSize = 100
 
 	log.Debug("started", zap.Uint64("period", settings.Period), zap.Int64("wanted", int64(settings.WantedContracts)))
-	// fetch all hosts that are usable and not blocked
+	// fetch usable, unblocked hosts; only accepting hosts are formation candidates
 	hostMap := make(map[types.PublicKey]hosts.Host)
 	hostsWithoutContracts := make(map[types.PublicKey]hosts.Host)
 	for offset := 0; ; offset += batchSize {
@@ -259,7 +259,9 @@ func (cm *ContractManager) performContractFormation(ctx context.Context, setting
 		}
 		for _, h := range batch {
 			hostMap[h.PublicKey] = h
-			hostsWithoutContracts[h.PublicKey] = h
+			if h.Settings.AcceptingContracts {
+				hostsWithoutContracts[h.PublicKey] = h
+			}
 		}
 		if len(batch) < batchSize {
 			break
@@ -366,7 +368,9 @@ func (cm *ContractManager) performContractFormation(ctx context.Context, setting
 			return true // ignore not enough funds errors for existing hosts since it is our fault
 		default:
 			log.Warn("failed to refresh contract", zap.Error(err))
-			hasStuckContract[host.PublicKey] = struct{}{}
+			if host.Settings.AcceptingContracts {
+				hasStuckContract[host.PublicKey] = struct{}{} // don't mark hosts we're migrating away from as stuck
+			}
 			return false
 		}
 	}
@@ -375,7 +379,15 @@ func (cm *ContractManager) performContractFormation(ctx context.Context, setting
 	// that can be used for both uploading and funding
 	var goodContracts int
 	for hostKey, cc := range usableHostContracts {
-		if cc.goodForAppend == nil && cc.goodForFunding == nil {
+		if !cc.host.Settings.AcceptingContracts {
+			// not counted as good, only refreshed to keep accounts funded
+			if cc.goodForFunding != nil && cc.goodForRefresh == nil && cc.host.HasRefreshSupport() {
+				log := log.With(zap.Stringer("hostKey", hostKey), zap.Stringer("contractID", cc.contract.ID))
+				log.Debug("refreshing contract with host not accepting contracts", zap.NamedError("reason", cc.goodForFunding))
+				refreshContract(ctx, cc.host, cc.contract, true, log)
+			}
+			continue
+		} else if cc.goodForAppend == nil && cc.goodForFunding == nil {
 			// contract is good
 			goodContracts++
 			hasGoodContract[hostKey] = struct{}{}
@@ -437,7 +449,9 @@ func (cm *ContractManager) performContractFormation(ctx context.Context, setting
 		// add all existing hosts to the set to ensure spacing
 		// with new hosts
 		for _, cc := range usableHostContracts {
-			set.Add(cc.host)
+			if cc.host.Settings.AcceptingContracts {
+				set.Add(cc.host)
+			}
 		}
 		additional := int(settings.WantedContracts) - goodContracts
 		for _, host := range hostsWithoutContracts {

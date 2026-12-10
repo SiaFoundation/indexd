@@ -145,7 +145,7 @@ func TestUnblockUsableHostsAfterScanning(t *testing.T) {
 		},
 	}
 	badSettings := goodSettings
-	badSettings.AcceptingContracts = false
+	badSettings.Prices.ContractPrice = types.Siacoins(2)
 
 	hostKey := types.PublicKey{1}
 	db.AddTestHost(t, hosts.Host{

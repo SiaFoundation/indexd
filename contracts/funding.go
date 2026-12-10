@@ -120,6 +120,9 @@ func (cm *ContractManager) ContractFundTarget(ctx context.Context, host hosts.Ho
 	var target types.Currency
 	for _, info := range infos {
 		fullStorage := min(info.FullStorage, info.Active)
+		if !host.Settings.AcceptingContracts {
+			fullStorage = info.Active // no uploads, only fund reads
+		}
 		upload := info.Active - fullStorage
 		t := accounts.HostFundTarget(host, info.FundTargetBytes).Mul64(upload)
 		t = t.Add(accounts.HostReadFundTarget(host, info.FundTargetBytes).Mul64(fullStorage))
@@ -158,6 +161,9 @@ OUTER:
 	for _, quota := range quotas {
 		fundTarget := accounts.HostFundTarget(host, quota.FundTargetBytes)
 		readFundTarget := accounts.HostReadFundTarget(host, quota.FundTargetBytes)
+		if !host.Settings.AcceptingContracts {
+			fundTarget = readFundTarget // no uploads, only fund reads
+		}
 		if fundTarget.IsZero() && readFundTarget.IsZero() {
 			continue
 		}
@@ -302,6 +308,9 @@ OUTER:
 	for _, quota := range quotas {
 		fundTarget := accounts.HostFundTarget(host, quota.FundTargetBytes)
 		readFundTarget := accounts.HostReadFundTarget(host, quota.FundTargetBytes)
+		if !host.Settings.AcceptingContracts {
+			fundTarget = readFundTarget // no uploads, only fund reads
+		}
 		if fundTarget.IsZero() && readFundTarget.IsZero() {
 			continue
 		}
