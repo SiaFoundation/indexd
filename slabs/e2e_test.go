@@ -167,6 +167,8 @@ func assertSectorMigrated(t *testing.T, cluster *testutils.Cluster, sk types.Pri
 		}
 		if len(pinned.Sectors) != 14 {
 			return fmt.Errorf("expected 14 pinned sectors, got %d", len(pinned.Sectors))
+		} else if i := slices.IndexFunc(pinned.Sectors, func(s slabs.PinnedSector) bool { return s.HostKey == (types.PublicKey{}) }); i != -1 {
+			return fmt.Errorf("sector %d is still lost", i)
 		} else if pinned.Sectors[0].Root != roots[0] || pinned.Sectors[0].HostKey != cluster.Hosts[14].PublicKey() {
 			return fmt.Errorf("expected sector %s on host %s, got %s on host %s", roots[0], cluster.Hosts[14].PublicKey(), pinned.Sectors[0].Root, pinned.Sectors[0].HostKey)
 		}

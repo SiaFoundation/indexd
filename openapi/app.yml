@@ -1564,7 +1564,7 @@ paths:
             type: string
       responses:
         "200":
-          description: Details of the pinned slab
+          description: Details of the pinned slab. Lost sectors awaiting migration are included with a zero host key.
           content:
             application/json:
               schema:

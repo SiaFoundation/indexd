@@ -63,6 +63,16 @@ func TestSlabPinParamsValidate(t *testing.T) {
 		t.Fatal("unexpected", err)
 	}
 
+	// assert a slab with a lost sector skips the host key and upload time
+	// checks, so sectors 1 and 2 may share a host
+	tooOld := now.Add(-slabs.MaxSlabUploadAge - time.Hour)
+	params.Sectors[2].Root = frand.Entropy256()
+	params.Sectors[2].UploadedAt = &tooOld
+	params.Sectors[3].HostKey = types.PublicKey{}
+	if err := params.Validate(now); err != nil {
+		t.Fatal("unexpected", err)
+	}
+
 	// assert insufficient redundancy is illegal
 	params.Sectors = params.Sectors[:10]
 	if err := params.Validate(now); err == nil || !strings.Contains(err.Error(), "is too low") {

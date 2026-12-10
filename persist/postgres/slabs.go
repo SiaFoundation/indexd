@@ -16,8 +16,8 @@ import (
 )
 
 // MarkSlabUnrecoverable flags a slab that can never be fully repaired as
-// unrecoverable, excluding it from [Store.UnhealthySlabs] until it is
-// re-pinned, and records the reason we gave up on it. The original reason is
+// unrecoverable, excluding it from [Store.UnhealthySlabs] until a pin rebinds
+// one of its lost sectors, and records the reason we gave up on it. The original reason is
 // kept if the slab was already marked by a previous call.
 func (s *Store) MarkSlabUnrecoverable(slabID slabs.SlabID, reason string) error {
 	return s.transaction(func(ctx context.Context, tx *txn) error {
@@ -183,7 +183,8 @@ func (s *Store) Slab(slabID slabs.SlabID) (slab slabs.Slab, err error) {
 
 // PinnedSlab retrieves a slab currently pinned by the account by its ID. A slab
 // the account has unpinned is not returned, even if its row still exists pending
-// the background prune.
+// the background prune. Lost sectors are returned with a zero host key, so the
+// slab can be pinned again as is.
 func (s *Store) PinnedSlab(account proto.Account, slabID slabs.SlabID) (slab slabs.PinnedSlab, err error) {
 	slab.ID = slabID
 	err = s.transaction(func(ctx context.Context, tx *txn) error {
@@ -203,30 +204,24 @@ WHERE s.digest = $1 AND acc.public_key = $2`, sqlHash256(slabID), sqlPublicKey(a
 			return fmt.Errorf("failed to get slab %q: %w", slabID, err)
 		}
 
-		rows, err := tx.Query(ctx, `SELECT s.sector_root, h.public_key
+		rows, err := tx.Query(ctx, `SELECT ss.slab_id, s.sector_root, h.public_key
 FROM slab_sectors ss
 INNER JOIN sectors s ON (s.id = ss.sector_id)
 LEFT JOIN hosts h ON (h.id = s.host_id)
-WHERE ss.slab_id = $1 AND s.host_id IS NOT NULL
+WHERE ss.slab_id = $1
 ORDER BY ss.slab_index ASC`, dbID)
 		if err != nil {
 			return fmt.Errorf("failed to get slab sectors: %w", err)
 		}
-		defer rows.Close()
 
-		for rows.Next() {
-			var sector slabs.PinnedSector
-
-			if err := rows.Scan((*sqlHash256)(&sector.Root), (*sqlPublicKey)(&sector.HostKey)); err != nil {
+		return forEachRow(rows, func(row pgx.CollectableRow) error {
+			_, sector, err := scanSlabSector(row)
+			if err != nil {
 				return fmt.Errorf("failed to scan sector: %w", err)
 			}
 			slab.Sectors = append(slab.Sectors, sector)
-		}
-
-		if len(slab.Sectors) < int(slab.MinShards) {
-			return fmt.Errorf("recovery requires at least %d sectors, slab has %d sectors: %w", slab.MinShards, len(slab.Sectors), slabs.ErrUnrecoverable)
-		}
-		return rows.Err()
+			return nil
+		})
 	})
 	return
 }

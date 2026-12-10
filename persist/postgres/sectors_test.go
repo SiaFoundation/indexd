@@ -1596,6 +1596,95 @@ func TestPinSlabsRebindLostSector(t *testing.T) {
 	}
 }
 
+// TestPinSlabsLostSectorWithoutHost asserts that an existing slab can be
+// pinned with a lost sector that has no host key, while a new slab can't.
+func TestPinSlabsLostSectorWithoutHost(t *testing.T) {
+	store := initPostgres(t, zaptest.NewLogger(t).Named("postgres"))
+
+	acc1 := proto.Account{1}
+	acc2 := proto.Account{2}
+	store.addTestAccount(t, types.PublicKey(acc1))
+	store.addTestAccount(t, types.PublicKey(acc2))
+	hk1 := store.addTestHost(t)
+	hk2 := store.addTestHost(t)
+	store.addTestContract(t, hk1)
+	store.addTestContract(t, hk2)
+
+	slab := slabs.SlabPinParams{
+		EncryptionKey: slabs.EncryptionKey{1},
+		MinShards:     1,
+		Sectors: []slabs.PinnedSector{
+			{Root: frand.Entropy256(), HostKey: hk1},
+			{Root: frand.Entropy256(), HostKey: hk2},
+		},
+	}
+	if _, err := store.PinSlabs(acc1, time.Time{}, slab); err != nil {
+		t.Fatal(err)
+	} else if err := store.MarkSectorsLost(hk1, []types.Hash256{slab.Sectors[0].Root}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := store.SectorStats()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// acc2 pins the slab the way a shared object returns it
+	shared := slab
+	shared.Sectors = slices.Clone(slab.Sectors)
+	shared.Sectors[0].HostKey = types.PublicKey{}
+	ids, err := store.PinSlabs(acc2, time.Time{}, shared)
+	if err != nil {
+		t.Fatal(err)
+	} else if len(ids) != 1 || ids[0] != slab.Digest() {
+		t.Fatalf("expected slab %v, got %v", slab.Digest(), ids)
+	}
+
+	// acc2 is charged for the slab
+	var pinnedData, pinnedSize uint64
+	if err := store.pool.QueryRow(t.Context(), "SELECT pinned_data, pinned_size FROM accounts WHERE public_key = $1", sqlPublicKey(acc2)).Scan(&pinnedData, &pinnedSize); err != nil {
+		t.Fatal(err)
+	} else if pinnedData != slab.DataSize() || pinnedSize != slab.Size() {
+		t.Fatalf("expected pinned data %d and size %d, got %d and %d", slab.DataSize(), slab.Size(), pinnedData, pinnedSize)
+	}
+
+	// the slab is pinned to acc2 and the sector is still lost
+	fetched, err := store.Slabs(acc2, ids)
+	if err != nil {
+		t.Fatal(err)
+	} else if len(fetched) != 1 || len(fetched[0].Sectors) != 2 {
+		t.Fatalf("unexpected slabs %+v", fetched)
+	} else if fetched[0].Sectors[0].HostKey != nil {
+		t.Fatalf("expected sector to stay lost, got host %v", fetched[0].Sectors[0].HostKey)
+	} else if fetched[0].Sectors[1].HostKey == nil || *fetched[0].Sectors[1].HostKey != hk2 {
+		t.Fatalf("expected sector on host %v, got %v", hk2, fetched[0].Sectors[1].HostKey)
+	}
+	if after, err := store.SectorStats(); err != nil {
+		t.Fatal(err)
+	} else if after != before {
+		t.Fatalf("expected sector stats %+v, got %+v", before, after)
+	}
+
+	// a stale copy doesn't rebind a sector lost since it was read
+	if err := store.MarkSectorsLost(hk2, []types.Hash256{slab.Sectors[1].Root}); err != nil {
+		t.Fatal(err)
+	} else if _, err := store.PinSlabs(acc2, time.Time{}, shared); err != nil {
+		t.Fatal(err)
+	} else if fetched, err := store.Slabs(acc2, ids); err != nil {
+		t.Fatal(err)
+	} else if fetched[0].Sectors[1].HostKey != nil {
+		t.Fatalf("expected sector to stay lost, got host %v", fetched[0].Sectors[1].HostKey)
+	}
+
+	// a new slab can't have a sector without a host key
+	newSlab := shared
+	newSlab.EncryptionKey = slabs.EncryptionKey{2}
+	if _, err := store.PinSlabs(acc2, time.Time{}, newSlab); !errors.Is(err, slabs.ErrInvalidPinParams) {
+		t.Fatalf("expected %v, got %v", slabs.ErrInvalidPinParams, err)
+	} else if _, err := store.Slabs(acc2, []slabs.SlabID{newSlab.Digest()}); !errors.Is(err, slabs.ErrSlabNotFound) {
+		t.Fatalf("expected %v, got %v", slabs.ErrSlabNotFound, err)
+	}
+}
+
 // TestPinSlabsUploadedAt asserts that a sector's reported upload time becomes
 // its uploaded_at and that a re-pin can't move it backwards.
 func TestPinSlabsUploadedAt(t *testing.T) {
