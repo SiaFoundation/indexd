@@ -334,7 +334,9 @@ CREATE TABLE contract_sectors_map (
     -- exclusive end of the roots pruning still has to backfill
     prune_backfill_end BIGINT NOT NULL DEFAULT 0,
     -- exclusive end of the roots left to prune, 0 if no pass is running
-    prune_pass_end BIGINT NOT NULL DEFAULT 0
+    prune_pass_end BIGINT NOT NULL DEFAULT 0,
+    -- highest trash ID when the running pass started
+    prune_pass_max_trash_id BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX contract_sectors_map_contract_id_idx ON contract_sectors_map(contract_id);
 

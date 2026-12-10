@@ -768,6 +768,7 @@ ALTER TABLE contract_sectors_map ADD COLUMN prune_backfill_end BIGINT NOT NULL D
 ALTER TABLE contract_sectors_map ALTER COLUMN prune_backfill_end SET DEFAULT 0;
 
 ALTER TABLE contract_sectors_map ADD COLUMN prune_pass_end BIGINT NOT NULL DEFAULT 0; -- 0 if no pruning pass is running
+ALTER TABLE contract_sectors_map ADD COLUMN prune_pass_max_trash_id BIGINT NOT NULL DEFAULT 0; -- highest trash ID when the running pass started
 
 CREATE TABLE sector_trash (
     id BIGSERIAL PRIMARY KEY,

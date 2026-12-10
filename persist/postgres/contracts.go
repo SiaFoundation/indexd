@@ -920,7 +920,10 @@ func (s *Store) ContractSectorTrash(contractID types.FileContractID, limit int) 
 			return nil
 		}
 		end = math.MaxInt64 // check all roots
-		if _, err := tx.Exec(ctx, `UPDATE contract_sectors_map SET prune_pass_end = $2 WHERE id = $1`, csmID, end); err != nil {
+		// trash added during the pass waits for the next scheduled pass
+		if _, err := tx.Exec(ctx, `UPDATE contract_sectors_map SET prune_pass_end = $2,
+			prune_pass_max_trash_id = (SELECT COALESCE(MAX(id), 0) FROM sector_trash WHERE contract_sectors_map_id = $1)
+			WHERE id = $1`, csmID, end); err != nil {
 			return fmt.Errorf("failed to update prune pass end: %w", err)
 		}
 		return nil
@@ -944,11 +947,11 @@ func (s *Store) UpdatePrunePass(contractID types.FileContractID, end uint64, rem
 }
 
 // FinishPrunePass ends the contract's pruning pass and clears its trash. It
-// returns whether the contract has trash left for another pass.
+// returns whether trash from before the pass is left for another pass.
 func (s *Store) FinishPrunePass(contractID types.FileContractID) (more bool, err error) {
 	err = s.transaction(func(ctx context.Context, tx *txn) error {
-		var csmID int64
-		err := tx.QueryRow(ctx, `UPDATE contract_sectors_map SET prune_pass_end = 0 WHERE contract_id = $1 RETURNING id`, sqlHash256(contractID)).Scan(&csmID)
+		var csmID, maxTrashID int64
+		err := tx.QueryRow(ctx, `UPDATE contract_sectors_map SET prune_pass_end = 0 WHERE contract_id = $1 RETURNING id, prune_pass_max_trash_id`, sqlHash256(contractID)).Scan(&csmID, &maxTrashID)
 		if errors.Is(err, sql.ErrNoRows) {
 			more = false
 			return nil
@@ -956,7 +959,7 @@ func (s *Store) FinishPrunePass(contractID types.FileContractID) (more bool, err
 			return fmt.Errorf("failed to end prune pass: %w", err)
 		} else if _, err := tx.Exec(ctx, `DELETE FROM sector_trash WHERE contract_sectors_map_id = $1 AND prune_pass`, csmID); err != nil {
 			return fmt.Errorf("failed to clear prune pass trash: %w", err)
-		} else if err := tx.QueryRow(ctx, `SELECT EXISTS (`+sqlOldestContractSectorTrash+`)`, sqlHash256(contractID), 1).Scan(&more); err != nil {
+		} else if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM (`+sqlOldestContractSectorTrash+`) oldest WHERE oldest.id <= $3)`, sqlHash256(contractID), 1, maxTrashID).Scan(&more); err != nil {
 			return fmt.Errorf("failed to check for remaining trash: %w", err)
 		}
 		return nil
