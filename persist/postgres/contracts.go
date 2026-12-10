@@ -626,8 +626,7 @@ WHERE fces.contract_id = contracts.contract_id AND current_height.scanned_height
 	})
 }
 
-// sqlSkipSectorTrash stops sectors_maintain_trash from trashing the sectors
-// of a contract sectors map that is deleted in the same transaction.
+// sqlSkipSectorTrash skips the sector trash update trigger for the current transaction.
 const sqlSkipSectorTrash = `SET LOCAL indexd.skip_sector_trash = 'on'`
 
 // PruneContractSectorsMap prunes the contract_sectors_map table of contracts

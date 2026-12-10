@@ -79,7 +79,7 @@ func (s *Store) MarkSectorsLost(hostKey types.PublicKey, roots []types.Hash256) 
 		}
 
 		detached := pinned + unpinned
-		if _, err := tx.Exec(ctx, `UPDATE sectors SET host_id = NULL, contract_sectors_map_id = NULL WHERE id = ANY($1)`, sectorIDs); err != nil {
+		if err := detachLostSectors(ctx, tx, sectorIDs); err != nil {
 			return fmt.Errorf("failed to mark sectors as lost: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `UPDATE hosts SET lost_sectors = lost_sectors + $1 WHERE id = $2`, lost, hostID); err != nil {
@@ -248,7 +248,7 @@ func (s *Store) markFailingSectorsLostBatch(hostKey types.PublicKey, maxChecks, 
 		}
 
 		detached = pinned + unpinned
-		if _, err := tx.Exec(ctx, `UPDATE sectors SET host_id = NULL, contract_sectors_map_id = NULL WHERE id = ANY($1)`, sectorIDs); err != nil {
+		if err := detachLostSectors(ctx, tx, sectorIDs); err != nil {
 			return fmt.Errorf("failed to mark failing sectors as lost: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `UPDATE hosts SET lost_sectors = lost_sectors + $1 WHERE id = $2`, lost, hostID); err != nil {
@@ -1277,6 +1277,27 @@ func (s *Store) MigrateSector(root types.Hash256, hostKey types.PublicKey) (migr
 		return nil
 	})
 	return
+}
+
+// detachLostSectors detaches the given sectors from their host and contract
+// and trashes them. The sector trash trigger is only skipped for the duration
+// of the update so later statements in the transaction still trash sectors.
+func detachLostSectors(ctx context.Context, tx *txn, sectorIDs []int64) error {
+	if _, err := tx.Exec(ctx, sqlSkipSectorTrash); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `WITH detached AS (
+		UPDATE sectors SET host_id = NULL, contract_sectors_map_id = NULL
+		WHERE id = ANY($1)
+		RETURNING OLD.contract_sectors_map_id, OLD.sector_root
+	)
+	INSERT INTO sector_trash (contract_sectors_map_id, sector_root)
+	SELECT contract_sectors_map_id, sector_root FROM detached WHERE contract_sectors_map_id IS NOT NULL
+	ON CONFLICT (contract_sectors_map_id, sector_root) DO UPDATE SET id = EXCLUDED.id`, sectorIDs); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `SET LOCAL indexd.skip_sector_trash = 'off'`)
+	return err
 }
 
 func updateSectorStats(ctx context.Context, tx *txn, pinnedDelta, unpinnedDelta, unpinnableDelta, lostDelta int64) error {
