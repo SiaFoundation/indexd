@@ -332,7 +332,9 @@ CREATE TABLE contract_sectors_map (
     id SERIAL PRIMARY KEY,
     contract_id BYTEA UNIQUE REFERENCES contracts(contract_id) NOT NULL,
     -- exclusive end of the roots pruning still has to backfill
-    prune_backfill_end BIGINT NOT NULL DEFAULT 0
+    prune_backfill_end BIGINT NOT NULL DEFAULT 0,
+    -- exclusive end of the roots left to prune, 0 if no pass is running
+    prune_pass_end BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX contract_sectors_map_contract_id_idx ON contract_sectors_map(contract_id);
 
@@ -859,21 +861,25 @@ CREATE TABLE sector_trash (
     id BIGSERIAL PRIMARY KEY,
     contract_sectors_map_id INTEGER NOT NULL REFERENCES contract_sectors_map(id) ON DELETE CASCADE,
     sector_root BYTEA NOT NULL,
+    -- part of the contract's running pruning pass
+    prune_pass BOOLEAN NOT NULL DEFAULT FALSE,
     UNIQUE (contract_sectors_map_id, sector_root)
 );
+CREATE INDEX sector_trash_contract_sectors_map_id_id_idx ON sector_trash(contract_sectors_map_id, id);
+CREATE INDEX sector_trash_prune_pass_idx ON sector_trash(contract_sectors_map_id) WHERE prune_pass;
 
--- trash sectors when they are unpinned or deleted, refreshing the ID of an
--- existing entry stops a running pruning pass from clearing it
+-- trash sectors when they are unpinned or deleted, trashing an existing entry
+-- again takes it out of a running pruning pass
 CREATE FUNCTION sectors_maintain_trash() RETURNS TRIGGER AS $$
 BEGIN
     IF (TG_OP = 'UPDATE') THEN
         INSERT INTO sector_trash (contract_sectors_map_id, sector_root)
         VALUES (OLD.contract_sectors_map_id, OLD.sector_root)
-        ON CONFLICT (contract_sectors_map_id, sector_root) DO UPDATE SET id = EXCLUDED.id;
+        ON CONFLICT (contract_sectors_map_id, sector_root) DO UPDATE SET prune_pass = FALSE WHERE sector_trash.prune_pass;
     ELSIF (TG_OP = 'DELETE') THEN
         INSERT INTO sector_trash (contract_sectors_map_id, sector_root)
         SELECT contract_sectors_map_id, sector_root FROM old_rows WHERE contract_sectors_map_id IS NOT NULL
-        ON CONFLICT (contract_sectors_map_id, sector_root) DO UPDATE SET id = EXCLUDED.id;
+        ON CONFLICT (contract_sectors_map_id, sector_root) DO UPDATE SET prune_pass = FALSE WHERE sector_trash.prune_pass;
     END IF;
     RETURN NULL;
 END;

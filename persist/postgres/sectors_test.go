@@ -2013,9 +2013,9 @@ func TestPinSectors(t *testing.T) {
 		t.Fatal(err)
 	} else if err := store.PinSectors(contractID1, appended); err != nil {
 		t.Fatal(err)
-	} else if trash, err := store.ContractSectorTrash(contractID1, 100); err != nil {
-		t.Fatal(err)
-	} else if _, ok := trash[types.Hash256{1}]; len(trash) != 2 || !ok {
+	} else if trash := store.contractTrash(t, contractID1); len(trash) != 2 {
+		t.Fatalf("expected the migrated and missing roots in the trash, got %v", trash)
+	} else if _, ok := trash[types.Hash256{1}]; !ok {
 		t.Fatalf("expected the migrated and missing roots in the trash, got %v", trash)
 	} else if _, ok := trash[missing]; !ok {
 		t.Fatalf("expected the migrated and missing roots in the trash, got %v", trash)
