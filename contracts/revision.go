@@ -150,10 +150,12 @@ func (rm *RevisionManager) syncRevision(ctx context.Context, contractID types.Fi
 		usage.Storage = revision.RemainingAllowance().Sub(resp.Contract.RemainingAllowance())
 	}
 
-	// update latest revision
-	contract := rhp.ContractRevision{ID: contractID, Revision: resp.Contract}
-	if err = rm.store.UpdateContractRevision(contract, usage); err != nil {
-		rm.log.Error("failed to update contract revision", zap.Stringer("contractID", contractID), zap.Error(err))
+	// update latest revision, the host might not be ahead of us
+	if resp.Contract.RevisionNumber > revision.RevisionNumber {
+		contract := rhp.ContractRevision{ID: contractID, Revision: resp.Contract}
+		if err := rm.store.UpdateContractRevision(contract, usage); err != nil {
+			return types.V2FileContract{}, false, fmt.Errorf("failed to update contract revision: %w", err)
+		}
 	}
 
 	return resp.Contract, resp.Renewed, nil
