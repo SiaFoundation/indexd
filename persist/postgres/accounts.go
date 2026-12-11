@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	proto "go.sia.tech/core/rhp/v4"
 	"go.sia.tech/core/types"
 	"go.sia.tech/indexd/accounts"
@@ -182,12 +183,22 @@ func (s *Store) UpdateAccount(ak types.PublicKey, updates accounts.UpdateAccount
 	})
 }
 
+// resumePruning makes an account skipped by PruneAccounts eligible again. Call
+// it before removing one of the account's held objects.
+func resumePruning(ctx context.Context, tx *txn, accountID int64) error {
+	if _, err := tx.Exec(ctx, `UPDATE accounts SET prune_skipped = FALSE WHERE id = $1`, accountID); err != nil {
+		return fmt.Errorf("failed to resume pruning: %w", err)
+	}
+	return nil
+}
+
 // PruneAccounts deletes up to `limit` combined objects, spaces, object events,
 // invitations, memberships, and slab associations from one soft-deleted account.
 // Once no objects remain, the slab associations are
 // removed and the slabs queued for background deletion by PruneDeletedSlabs.
 // Once no slab associations remain the account is hard deleted. Returns
 // accounts.ErrNotFound when no soft-deleted accounts are pending.
+// Held objects, and what they need, are kept until their hold is lifted.
 func (s *Store) PruneAccounts(limit int) error {
 	if limit < 0 {
 		return errors.New("limit can not be negative")
@@ -196,28 +207,55 @@ func (s *Store) PruneAccounts(limit int) error {
 	return s.transaction(func(ctx context.Context, tx *txn) error {
 		remaining := limit // reset per transaction attempt
 
+		// a skipped account is picked again once one of its objects is unheld
 		var accountID int64
-		err := tx.QueryRow(ctx, `SELECT id FROM accounts WHERE deleted_at IS NOT NULL ORDER by deleted_at LIMIT 1`).Scan(&accountID)
+		err := tx.QueryRow(ctx, `SELECT a.id FROM accounts a
+ WHERE a.deleted_at IS NOT NULL AND (
+  NOT a.prune_skipped
+  OR EXISTS (SELECT 1 FROM objects o WHERE o.account_id = a.id AND NOT `+sqlObjectHeld("o.object_key")+`)
+  OR EXISTS (SELECT 1 FROM space_objects o JOIN spaces s ON s.id = o.space_id WHERE s.owner_account_id = a.id AND NOT `+sqlObjectHeld("o.object_key")+`)
+ )
+ ORDER BY a.deleted_at LIMIT 1 FOR UPDATE`).Scan(&accountID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return accounts.ErrNotFound
 		} else if err != nil {
 			return fmt.Errorf("failed to find an account to delete: %w", err)
 		}
 
+		// lock each batch before deleting it so the delete sees new holds
+		for _, query := range []struct{ lock, delete string }{
+			{
+				lock: `SELECT o.id FROM objects o
+ WHERE o.account_id = $1 AND NOT ` + sqlObjectHeld("o.object_key") + `
+ ORDER BY o.id LIMIT $2 FOR UPDATE`,
+				delete: `DELETE FROM objects o WHERE o.id = ANY($1) AND NOT ` + sqlObjectHeld("o.object_key"),
+			},
+			{
+				lock: `SELECT o.id FROM space_objects o JOIN spaces s ON s.id = o.space_id
+ WHERE s.owner_account_id = $1 AND NOT ` + sqlObjectHeld("o.object_key") + `
+ ORDER BY o.id LIMIT $2 FOR UPDATE OF o`,
+				delete: `DELETE FROM space_objects o WHERE o.id = ANY($1) AND NOT ` + sqlObjectHeld("o.object_key"),
+			},
+		} {
+			if remaining == 0 {
+				break
+			}
+			rows, err := tx.Query(ctx, query.lock, accountID, remaining)
+			if err != nil {
+				return fmt.Errorf("failed to lock account objects: %w", err)
+			}
+			ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+			if err != nil {
+				return fmt.Errorf("failed to collect account objects: %w", err)
+			}
+			res, err := tx.Exec(ctx, query.delete, ids)
+			if err != nil {
+				return fmt.Errorf("failed to prune account objects: %w", err)
+			}
+			remaining -= int(res.RowsAffected())
+		}
+
 		for _, query := range []string{
-			`DELETE FROM objects o
-USING (
-	SELECT id
-	FROM objects
-	WHERE account_id = $1
-	ORDER BY id
-	LIMIT $2
-) d
-WHERE o.id = d.id;`,
-			`DELETE FROM space_objects WHERE id IN (
- SELECT o.id FROM space_objects o JOIN spaces s ON s.id = o.space_id
- WHERE s.owner_account_id = $1 ORDER BY o.id LIMIT $2
-)`,
 			`DELETE FROM space_invitations WHERE (space_id, account_id) IN (
  SELECT i.space_id, i.account_id FROM space_invitations i JOIN spaces s ON s.id = i.space_id
  WHERE s.owner_account_id = $1 OR i.inviter_account_id = $1 OR i.account_id = $1
@@ -228,8 +266,14 @@ WHERE o.id = d.id;`,
  WHERE s.owner_account_id = $1 OR m.account_id = $1
  ORDER BY m.space_id, m.account_id LIMIT $2
 )`,
+			// keep slab associations used by the space's held objects
 			`DELETE FROM space_slabs WHERE (space_id, slab_id) IN (
- SELECT space_id, slab_id FROM space_slabs WHERE account_id = $1 ORDER BY space_id, slab_id LIMIT $2
+ SELECT p.space_id, p.slab_id FROM space_slabs p JOIN slabs sl ON sl.id = p.slab_id
+ WHERE p.account_id = $1 AND NOT EXISTS (
+  SELECT 1 FROM space_objects o JOIN space_object_slabs os ON os.object_id = o.id
+  WHERE o.space_id = p.space_id AND os.slab_digest = sl.digest
+ )
+ ORDER BY p.space_id, p.slab_id LIMIT $2
 )`,
 			`UPDATE space_slabs SET uploader_account_id = NULL WHERE (space_id, slab_id) IN (
  SELECT space_id, slab_id FROM space_slabs WHERE uploader_account_id = $1 ORDER BY space_id, slab_id LIMIT $2
@@ -238,19 +282,36 @@ WHERE o.id = d.id;`,
  SELECT e.space_id, e.object_key FROM space_object_events e JOIN spaces s ON s.id = e.space_id
  WHERE s.owner_account_id = $1 ORDER BY e.space_id, e.object_key LIMIT $2
 )`,
+			// keep spaces with held objects since deletes cascade
 			`DELETE FROM spaces WHERE id IN (
- SELECT id FROM spaces WHERE owner_account_id = $1 ORDER BY id LIMIT $2
+ SELECT s.id FROM spaces s WHERE s.owner_account_id = $1
+ AND NOT EXISTS (SELECT 1 FROM space_objects o WHERE o.space_id = s.id)
+ ORDER BY s.id LIMIT $2
 )`,
 			`DELETE FROM object_events WHERE account_id = $1 AND object_key IN (
  SELECT object_key FROM object_events WHERE account_id = $1 ORDER BY object_key LIMIT $2
 )`,
+			// keep slab associations used by the account's held objects
 			`
 			WITH deleted AS (
 				DELETE FROM account_slabs
 				WHERE account_id = $1 AND slab_id IN (
-					SELECT slab_id FROM account_slabs
-					WHERE account_id = $1
-					ORDER BY slab_id
+					SELECT a.slab_id FROM account_slabs a
+					JOIN slabs sl ON sl.id = a.slab_id
+					WHERE a.account_id = $1
+					AND NOT EXISTS (
+						SELECT 1 FROM objects o
+						JOIN object_slabs os ON os.object_id = o.id
+						WHERE o.account_id = $1 AND os.slab_digest = sl.digest
+					)
+					AND NOT EXISTS (SELECT 1 FROM space_slabs p WHERE p.account_id = $1 AND p.slab_id = a.slab_id)
+					AND NOT EXISTS (
+						SELECT 1 FROM spaces s
+						JOIN space_objects o ON o.space_id = s.id
+						JOIN space_object_slabs os ON os.object_id = o.id
+						WHERE s.owner_account_id = $1 AND os.slab_digest = sl.digest
+					)
+					ORDER BY a.slab_id
 					LIMIT $2
 				)
 				RETURNING slab_id
@@ -258,14 +319,30 @@ WHERE o.id = d.id;`,
 			INSERT INTO slab_deletion_queue (slab_id)
 			SELECT slab_id FROM deleted;`,
 		} {
+			if remaining == 0 {
+				break
+			}
 			res, err := tx.Exec(ctx, query, accountID, remaining)
 			if err != nil {
 				return fmt.Errorf("failed to prune account data: %w", err)
 			}
 			remaining -= int(res.RowsAffected())
-			if remaining == 0 {
-				return nil
+		}
+
+		// skip the account once only held data remains
+		var hasData bool
+		if remaining > 0 {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM objects WHERE account_id = $1)
+ OR EXISTS (SELECT 1 FROM spaces WHERE owner_account_id = $1)
+ OR EXISTS (SELECT 1 FROM account_slabs WHERE account_id = $1)`, accountID).Scan(&hasData); err != nil {
+				return fmt.Errorf("failed to check for remaining account data: %w", err)
 			}
+		}
+		if remaining == 0 || hasData {
+			if _, err := tx.Exec(ctx, `UPDATE accounts SET prune_skipped = $2 WHERE id = $1 AND prune_skipped <> $2`, accountID, hasData); err != nil {
+				return fmt.Errorf("failed to update prune skip: %w", err)
+			}
+			return nil
 		}
 
 		// no slabs left; hard delete the account. its connect key's pinned

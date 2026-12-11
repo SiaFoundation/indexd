@@ -10,16 +10,17 @@ require (
 	github.com/klauspost/reedsolomon v1.14.2
 	github.com/oschwald/geoip2-golang v1.13.0
 	github.com/shopspring/decimal v1.6.0
-	go.sia.tech/core v0.21.9
-	go.sia.tech/coreutils v0.25.4
+	go.sia.tech/core v0.22.0
+	go.sia.tech/coreutils v0.25.5
 	go.sia.tech/jape v0.14.4
-	go.sia.tech/mux v1.5.4
+	go.sia.tech/mux v1.5.5
 	go.sia.tech/web/indexd v0.18.0
 	go.uber.org/goleak v1.3.0
 	go.uber.org/zap v1.28.0
 	golang.org/x/crypto v0.59.0
 	golang.org/x/term v0.48.0
 	golang.org/x/time v0.16.0
+	gopkg.in/natefinch/lumberjack.v2 v2.2.1
 	gopkg.in/yaml.v3 v3.0.1
 	lukechampine.com/flagg v1.1.1
 	lukechampine.com/frand v1.5.1
@@ -40,8 +41,8 @@ require (
 	github.com/klauspost/cpuid/v2 v2.3.0 // indirect
 	github.com/oschwald/maxminddb-golang v1.13.1 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
-	github.com/quic-go/quic-go v0.64.1 // indirect
-	github.com/quic-go/webtransport-go v0.13.0 // indirect
+	github.com/quic-go/quic-go v0.66.1-0.20261206062329-6b89a2d7a583 // indirect
+	github.com/quic-go/webtransport-go v0.14.0 // indirect
 	github.com/rogpeppe/go-internal v1.13.1 // indirect
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
 	github.com/x448/float16 v0.8.4 // indirect

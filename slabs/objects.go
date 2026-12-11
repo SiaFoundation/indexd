@@ -73,12 +73,23 @@ type (
 	ObjectEventWithoutSlabs struct {
 		Key     types.Hash256 `json:"key"`
 		Deleted bool          `json:"deleted"`
+		// Blocked is set when the object is on the blocklist. Its slabs
+		// cannot be fetched, but it can be deleted unless held.
+		Blocked bool `json:"blocked"`
 		// UpdatedAt is the event's position in the stream. The nested object's
 		// UpdatedAt records when the object was last modified.
 		UpdatedAt time.Time `json:"updatedAt"`
 
 		Object *SealedObjectWithoutSlabs `json:"object,omitempty"`
 	}
+
+	// ListObjectsOptions holds options for listing object events.
+	ListObjectsOptions struct {
+		IncludeBlocked bool
+	}
+
+	// ListObjectsOpt is a functional option for listing object events.
+	ListObjectsOpt func(o *ListObjectsOptions)
 
 	// A SealedObjectWithoutSlabs is a sealed object without its slabs.
 	SealedObjectWithoutSlabs struct {
@@ -445,8 +456,15 @@ func (m *SlabManager) ListObjects(ctx context.Context, account proto.Account, cu
 }
 
 // ListObjectsWithoutSlabs lists object events without their slabs.
-func (m *SlabManager) ListObjectsWithoutSlabs(ctx context.Context, account proto.Account, cursor Cursor, limit int) ([]ObjectEventWithoutSlabs, error) {
-	return m.store.ListObjectsWithoutSlabs(account, cursor, limit)
+func (m *SlabManager) ListObjectsWithoutSlabs(ctx context.Context, account proto.Account, cursor Cursor, limit int, opts ...ListObjectsOpt) ([]ObjectEventWithoutSlabs, error) {
+	return m.store.ListObjectsWithoutSlabs(account, cursor, limit, opts...)
+}
+
+// WithIncludeBlocked includes blocked objects in object event listings.
+func WithIncludeBlocked() ListObjectsOpt {
+	return func(o *ListObjectsOptions) {
+		o.IncludeBlocked = true
+	}
 }
 
 // ObjectSlabs returns a page of the object's slab slices, starting at slice

@@ -1669,6 +1669,8 @@ paths:
       description: >
         Blocked objects are hidden from every listing and can not be fetched, pinned or shared, but their data stays pinned so unblocking restores access. An object key is derived from its slabs, so blocking a key covers that content for every account, including content that has not been pinned yet. If the key is already blocked its reason is updated.
 
+        Setting `preserveUntil` places a preservation hold on the object. Until the hold expires, accounts that pinned the object can not delete it, delete it from a space, or delete a space containing it, and pruning a soft-deleted account keeps the object along with the account, its spaces and the slabs it needs. Blocking an already blocked key keeps the later of the existing and new hold. Removing the object from the blocklist is the only way to lift a hold early.
+
       operationId: addObjectToBlocklist
       parameters:
         - name: objectkey
@@ -1686,6 +1688,10 @@ paths:
                 reason:
                   type: string
                   description: Why the object is being blocked
+                preserveUntil:
+                  type: string
+                  format: date-time
+                  description: Places a preservation hold on the object until this time
       responses:
         "200":
           description: Object added to the blocklist successfully
@@ -1722,7 +1728,7 @@ paths:
         - objects
       summary: Remove an object from the blocklist
       description: >
-        The object reappears in object listings with a fresh event timestamp so clients that already paged past it pick it up again. Removing a key that is not blocked is a no-op.
+        The object reappears in object listings with a fresh event timestamp so clients that already paged past it pick it up again. Any preservation hold on the object is lifted. Removing a key that is not blocked is a no-op.
 
       operationId: removeObjectFromBlocklist
       parameters:

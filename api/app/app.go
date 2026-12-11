@@ -46,7 +46,7 @@ type (
 		DeleteObject(ctx context.Context, account proto.Account, objectKey types.Hash256) error
 		PinObject(ctx context.Context, account proto.Account, obj slabs.PinObjectRequest) error
 		ListObjects(ctx context.Context, account proto.Account, cursor slabs.Cursor, limit int) ([]slabs.ObjectEvent, error)
-		ListObjectsWithoutSlabs(ctx context.Context, account proto.Account, cursor slabs.Cursor, limit int) ([]slabs.ObjectEventWithoutSlabs, error)
+		ListObjectsWithoutSlabs(ctx context.Context, account proto.Account, cursor slabs.Cursor, limit int, opts ...slabs.ListObjectsOpt) ([]slabs.ObjectEventWithoutSlabs, error)
 		ObjectSlabs(ctx context.Context, account proto.Account, key types.Hash256, cursor int64, limit int) ([]slabs.SlabSlice, error)
 		SharedObject(ctx context.Context, key types.Hash256) (slabs.SharedObject, error)
 	}
@@ -371,6 +371,22 @@ func (a *app) handleGETObjectShared(jc jape.Context, _ types.PublicKey) {
 	encodeResponse(jc, obj)
 }
 
+// decodeListObjectsForm decodes the object listing form parameters.
+func decodeListObjectsForm(jc jape.Context) (includeSlabs bool, opts []slabs.ListObjectsOpt, ok bool) {
+	includeSlabs = true
+	var includeBlocked bool
+	if jc.DecodeForm("includeslabs", &includeSlabs) != nil || jc.DecodeForm("includeblocked", &includeBlocked) != nil {
+		return false, nil, false
+	} else if includeSlabs && includeBlocked {
+		jc.Error(errors.New("includeblocked requires includeslabs=false"), http.StatusBadRequest)
+		return false, nil, false
+	}
+	if includeBlocked {
+		opts = append(opts, slabs.WithIncludeBlocked())
+	}
+	return includeSlabs, opts, true
+}
+
 func (a *app) handleGETObjects(jc jape.Context, pk types.PublicKey) {
 	_, limit, ok := api.ParseOffsetLimit(jc)
 	if !ok {
@@ -391,13 +407,13 @@ func (a *app) handleGETObjects(jc jape.Context, pk types.PublicKey) {
 		After: after,
 		Key:   key,
 	}
-	includeSlabs := true
-	if jc.DecodeForm("includeslabs", &includeSlabs) != nil {
+	includeSlabs, opts, ok := decodeListObjectsForm(jc)
+	if !ok {
 		return
 	}
 
 	if !includeSlabs {
-		withoutSlabs, err := a.slabs.ListObjectsWithoutSlabs(jc.Request.Context(), proto.Account(pk), cursor, limit)
+		withoutSlabs, err := a.slabs.ListObjectsWithoutSlabs(jc.Request.Context(), proto.Account(pk), cursor, limit, opts...)
 		if err != nil {
 			jc.Error(err, http.StatusInternalServerError)
 			return
@@ -443,6 +459,9 @@ func (a *app) handleDELETEObjects(jc jape.Context, pk types.PublicKey) {
 	err := a.slabs.DeleteObject(jc.Request.Context(), proto.Account(pk), key)
 	if errors.Is(err, slabs.ErrObjectNotFound) {
 		jc.Error(err, http.StatusNotFound)
+		return
+	} else if errors.Is(err, slabs.ErrObjectHeld) {
+		jc.Error(err, http.StatusUnavailableForLegalReasons)
 		return
 	} else if err != nil {
 		jc.Error(err, http.StatusInternalServerError)

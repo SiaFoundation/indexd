@@ -31,7 +31,7 @@ type (
 		SpaceObject(account proto.Account, key types.PublicKey, objectKey types.Hash256) (slabs.SealedObject, error)
 		SpaceObjectSlabs(account proto.Account, key types.PublicKey, objectKey types.Hash256, cursor int64, limit int) ([]slabs.SlabSlice, error)
 		ListSpaceObjects(account proto.Account, key types.PublicKey, cursor slabs.Cursor, limit int) ([]slabs.ObjectEvent, error)
-		ListSpaceObjectsWithoutSlabs(account proto.Account, key types.PublicKey, cursor slabs.Cursor, limit int) ([]slabs.ObjectEventWithoutSlabs, error)
+		ListSpaceObjectsWithoutSlabs(account proto.Account, key types.PublicKey, cursor slabs.Cursor, limit int, opts ...slabs.ListObjectsOpt) ([]slabs.ObjectEventWithoutSlabs, error)
 	}
 
 	// Manager validates requests for spaces, memberships, and objects.
@@ -241,11 +241,11 @@ func (m *Manager) ListSpaceObjects(account proto.Account, key types.PublicKey, c
 }
 
 // ListSpaceObjectsWithoutSlabs returns published changes without slab slices.
-func (m *Manager) ListSpaceObjectsWithoutSlabs(account proto.Account, key types.PublicKey, cursor slabs.Cursor, limit int) ([]slabs.ObjectEventWithoutSlabs, error) {
+func (m *Manager) ListSpaceObjectsWithoutSlabs(account proto.Account, key types.PublicKey, cursor slabs.Cursor, limit int, opts ...slabs.ListObjectsOpt) ([]slabs.ObjectEventWithoutSlabs, error) {
 	if err := validateAccountAndSpaceKeys(account, key); err != nil {
 		return nil, err
 	} else if err := validatePagination(0, limit); err != nil {
 		return nil, err
 	}
-	return m.store.ListSpaceObjectsWithoutSlabs(account, key, cursor, limit)
+	return m.store.ListSpaceObjectsWithoutSlabs(account, key, cursor, limit, opts...)
 }

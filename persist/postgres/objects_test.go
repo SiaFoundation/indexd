@@ -1396,7 +1396,7 @@ func TestObjectAccounts(t *testing.T) {
 	}
 
 	// blocked objects stay pinned, so their accounts are still returned
-	if err := store.BlockObject(obj1.ID(), "tos violation"); err != nil {
+	if err := store.BlockObject(obj1.ID(), "tos violation", nil); err != nil {
 		t.Fatal(err)
 	}
 	assertObjectAccounts(obj1.ID(), 0, 10, []proto.Account{acc1, acc2})
@@ -1422,7 +1422,7 @@ func TestPinnedObjectSlabs(t *testing.T) {
 	}
 
 	// blocked objects are still served
-	if err := store.BlockObject(key, "dmca"); err != nil {
+	if err := store.BlockObject(key, "dmca", nil); err != nil {
 		t.Fatal(err)
 	} else if got, err := store.PinnedObjectSlabs(key); err != nil {
 		t.Fatal(err)
@@ -1526,7 +1526,7 @@ func TestSpaceObjectLookups(t *testing.T) {
 			t.Fatalf("object accounts at offset %d, limit %d: got %+v, want %+v", page.offset, page.limit, got, want)
 		}
 	}
-	if err := store.BlockObject(obj.ID(), "tos violation"); err != nil {
+	if err := store.BlockObject(obj.ID(), "tos violation", nil); err != nil {
 		t.Fatal(err)
 	}
 	assertLookups(expected)

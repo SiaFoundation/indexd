@@ -53,7 +53,8 @@ CREATE TABLE accounts (
     friendly_name TEXT NOT NULL DEFAULT '' CHECK (OCTET_LENGTH(friendly_name) <= 128), -- admin-assigned name
     friendly_description TEXT NOT NULL DEFAULT '' CHECK (OCTET_LENGTH(friendly_description) <= 1024), -- admin-assigned description
     last_used TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
-    deleted_at TIMESTAMP WITH TIME ZONE
+    deleted_at TIMESTAMP WITH TIME ZONE,
+    prune_skipped BOOLEAN NOT NULL DEFAULT FALSE -- set when pruning has removed everything but objects under a preservation hold
 );
 CREATE INDEX accounts_last_used_idx ON accounts(last_used);
 CREATE INDEX accounts_deleted_at_idx ON accounts(deleted_at);
@@ -418,7 +419,8 @@ CREATE INDEX object_events_object_key_idx ON object_events(object_key);
 CREATE TABLE blocked_objects (
     object_key BYTEA PRIMARY KEY CHECK(LENGTH(object_key) = 32),
     reason TEXT NOT NULL,
-    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    preserve_until TIMESTAMP WITH TIME ZONE -- end of the object's preservation hold, if it has one
 );
 
 -- fast sorting of the blocklist, most recently blocked first

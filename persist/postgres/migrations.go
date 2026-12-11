@@ -762,6 +762,12 @@ ALTER TABLE accounts
 	},
 	func(ctx context.Context, tx *txn, log *zap.Logger) error {
 		_, err := tx.Exec(ctx, `
+ALTER TABLE blocked_objects ADD COLUMN preserve_until TIMESTAMP WITH TIME ZONE;
+ALTER TABLE accounts ADD COLUMN prune_skipped BOOLEAN NOT NULL DEFAULT FALSE;`)
+		return err
+	},
+	func(ctx context.Context, tx *txn, log *zap.Logger) error {
+		_, err := tx.Exec(ctx, `
 -- backfill every root on existing maps once, the constant default avoids
 -- rewriting the table
 ALTER TABLE contract_sectors_map ADD COLUMN prune_backfill_end BIGINT NOT NULL DEFAULT 9223372036854775807; -- max BIGINT

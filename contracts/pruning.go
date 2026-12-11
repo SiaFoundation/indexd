@@ -49,7 +49,7 @@ func (cm *ContractManager) performContractPruning(ctx context.Context, log *zap.
 	cm.pruneWalksMu.Unlock()
 
 	var wg sync.WaitGroup
-	sema := make(chan struct{}, 50)
+	sema := make(chan struct{}, pruneConcurrency)
 	defer close(sema)
 
 loop:
