@@ -153,7 +153,7 @@ func (s *Store) ListSpaceObjects(account proto.Account, key types.PublicKey, cur
 		events = make([]slabs.ObjectEvent, len(page))
 		objectSlabs := make(map[int64]*[]slabs.SlabSlice, len(ids))
 		for i, event := range page {
-			events[i] = slabs.ObjectEvent{Key: event.Key, Deleted: event.Deleted, UpdatedAt: event.UpdatedAt}
+			events[i] = slabs.ObjectEvent{Key: event.Key, Deleted: event.Deleted, Unrecoverable: event.Unrecoverable, UpdatedAt: event.UpdatedAt}
 			if event.Object != nil {
 				events[i].Object = event.Object.WithSlabs(nil)
 			}
@@ -388,10 +388,16 @@ func listSpaceObjectEvents(ctx context.Context, tx *txn, spaceID int64, cursor s
 		ids[id] = i
 		return nil
 	})
+	if err != nil {
+		return nil, nil, err
+	}
 	for i := range events {
 		if events[i].Object == nil {
 			events[i].Deleted = true
 		}
 	}
-	return events, ids, err
+	if err := markUnrecoverable(ctx, tx, sqlUnrecoverableSpaceObjects, events, ids); err != nil {
+		return nil, nil, err
+	}
+	return events, ids, nil
 }

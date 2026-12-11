@@ -359,6 +359,12 @@ CREATE TABLE slabs (
     CONSTRAINT slabs_unrecoverable_reason_check CHECK (unrecoverable_reason IS NULL OR unrecoverable_since IS NOT NULL)
 );
 CREATE INDEX slabs_pinned_at_idx ON slabs(pinned_at ASC);
+CREATE INDEX slabs_unrecoverable_idx ON slabs(digest) WHERE unrecoverable_reason IS NOT NULL;
+
+CREATE TABLE slab_republish_queue (
+    id BIGSERIAL PRIMARY KEY,
+    slab_digest BYTEA NOT NULL
+);
 
 CREATE TABLE objects (
     id BIGSERIAL PRIMARY KEY,
@@ -806,6 +812,18 @@ CREATE TRIGGER slabs_maintain_repair_stats_delete
 AFTER DELETE ON slabs FOR EACH ROW
 WHEN (OLD.unrecoverable_reason IS NOT NULL OR slab_is_stuck(OLD.consecutive_failed_repairs, OLD.unrecoverable_reason IS NOT NULL))
 EXECUTE FUNCTION slabs_maintain_repair_stats();
+
+CREATE FUNCTION slabs_queue_republish() RETURNS TRIGGER AS $$
+BEGIN
+    INSERT INTO slab_republish_queue (slab_digest) VALUES (NEW.digest);
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER slabs_queue_republish
+AFTER UPDATE OF unrecoverable_reason ON slabs FOR EACH ROW
+WHEN ((OLD.unrecoverable_reason IS NULL) IS DISTINCT FROM (NEW.unrecoverable_reason IS NULL))
+EXECUTE FUNCTION slabs_queue_republish();
 
 -- quick lookup of sectors that failed the integrity checks too many times
 CREATE INDEX sectors_consecutive_failed_checks_idx ON sectors(host_id, consecutive_failed_checks) WHERE consecutive_failed_checks > 0;

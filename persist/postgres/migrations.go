@@ -760,4 +760,21 @@ ALTER TABLE accounts
 	ADD COLUMN friendly_description TEXT NOT NULL DEFAULT '' CHECK (OCTET_LENGTH(friendly_description) <= 1024);`)
 		return err
 	},
+	func(ctx context.Context, tx *txn, log *zap.Logger) error {
+		_, err := tx.Exec(ctx, `
+CREATE INDEX slabs_unrecoverable_idx ON slabs(digest) WHERE unrecoverable_reason IS NOT NULL;
+CREATE TABLE slab_republish_queue (id BIGSERIAL PRIMARY KEY, slab_digest BYTEA NOT NULL);
+CREATE FUNCTION slabs_queue_republish() RETURNS TRIGGER AS $$
+BEGIN
+    INSERT INTO slab_republish_queue (slab_digest) VALUES (NEW.digest);
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+CREATE TRIGGER slabs_queue_republish
+AFTER UPDATE OF unrecoverable_reason ON slabs FOR EACH ROW
+WHEN ((OLD.unrecoverable_reason IS NULL) IS DISTINCT FROM (NEW.unrecoverable_reason IS NULL))
+EXECUTE FUNCTION slabs_queue_republish();
+INSERT INTO slab_republish_queue (slab_digest) SELECT digest FROM slabs WHERE unrecoverable_reason IS NOT NULL;`)
+		return err
+	},
 }
