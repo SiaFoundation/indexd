@@ -728,7 +728,7 @@ func TestHosts(t *testing.T) {
 		// "scan" host - first scan fails
 		settings := newSettings(hk)
 		if !usable {
-			settings.AcceptingContracts = false
+			settings.Prices.ContractPrice = types.Siacoins(2)
 		}
 		err := db.UpdateHostScan(hk, settings, geoip.Location{}, false, time.Now().Add(time.Hour))
 		if err != nil {
@@ -794,14 +794,14 @@ func TestHosts(t *testing.T) {
 			case hk1:
 			// hk1 is good and unblocked
 			case hk2:
-				settings.AcceptingContracts = false
-				usability.AcceptingContracts = false
+				settings.Prices.ContractPrice = types.Siacoins(2)
+				usability.ContractPrice = false
 			case hk3:
 				blocked = true
 			case hk4:
 				blocked = true
-				settings.AcceptingContracts = false
-				usability.AcceptingContracts = false
+				settings.Prices.ContractPrice = types.Siacoins(2)
+				usability.ContractPrice = false
 			default:
 				t.Fatal("unknown host")
 			}
@@ -979,6 +979,46 @@ func TestHosts(t *testing.T) {
 	}
 }
 
+// TestUsableHostsNotAcceptingContracts asserts that hosts that stopped
+// accepting contracts remain usable, but are not good for upload.
+func TestUsableHostsNotAcceptingContracts(t *testing.T) {
+	db := initPostgres(t, zaptest.NewLogger(t).Named("postgres"))
+	if err := db.UpdateUsabilitySettings(hosts.UsabilitySettings{
+		MaxEgressPrice:     types.MaxCurrency,
+		MaxIngressPrice:    types.MaxCurrency,
+		MaxStoragePrice:    types.MaxCurrency,
+		MinProtocolVersion: rhp.ProtocolVersion400,
+	}); err != nil {
+		t.Fatal(err)
+	} else if err := db.UpdateMaintenanceSettings(contracts.MaintenanceSettings{Period: 2, RenewWindow: 1, WantedContracts: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	hk := db.addTestHost(t)
+	settings := newTestHostSettings(hk)
+	settings.AcceptingContracts = false
+	if err := db.UpdateHostScan(hk, settings, geoip.Location{}, true, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	db.addTestContract(t, hk, types.FileContractID(hk))
+
+	if h, err := db.Host(hk); err != nil {
+		t.Fatal(err)
+	} else if !h.Usability.Usable() {
+		t.Fatal("expected host to be usable")
+	} else if h.GoodForUpload() {
+		t.Fatal("expected host not to be good for upload")
+	}
+
+	if usable, err := db.UsableHosts(0, 10); err != nil {
+		t.Fatal(err)
+	} else if len(usable) != 1 || usable[0].PublicKey != hk {
+		t.Fatalf("expected the host to be usable, got %v", usable)
+	} else if usable[0].GoodForUpload {
+		t.Fatal("expected host not to be good for upload")
+	}
+}
+
 func TestUsableHosts(t *testing.T) {
 	// create database
 	log := zaptest.NewLogger(t)
@@ -1022,7 +1062,7 @@ func TestUsableHosts(t *testing.T) {
 		// handle usable
 		settings := newTestHostSettings(hk)
 		if !usable {
-			settings.AcceptingContracts = false
+			settings.Prices.ContractPrice = types.Siacoins(2)
 		}
 		if err := db.UpdateHostScan(hk, settings, loc, true, time.Now().Add(time.Hour)); err != nil {
 			t.Fatal(err)

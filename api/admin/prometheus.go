@@ -274,6 +274,16 @@ func hostStatsMetrics(h hosts.HostStats) []prometheus.Metric {
 			}(),
 		},
 		{
+			Name:   "indexd_host_accepting_contracts",
+			Labels: labels,
+			Value: func() float64 {
+				if h.AcceptingContracts {
+					return 1
+				}
+				return 0
+			}(),
+		},
+		{
 			Name:   "indexd_host_good_for_upload",
 			Labels: labels,
 			Value: func() float64 {

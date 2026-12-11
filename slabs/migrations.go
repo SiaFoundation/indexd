@@ -446,10 +446,10 @@ func (m *Migrator) MigrateSlab(ctx context.Context, slab Slab, state MigrationSt
 // The subset of healthy contracts eligible for uploading migrated sectors is
 // derived by filtering with GoodForAppend.
 func sectorsToMigrate(slab Slab, state MigrationState) ([]int, []types.PublicKey) {
-	// prepare a map of good hosts
+	// map good hosts that accept contracts, others are migrated away from
 	hostsMap := make(map[types.PublicKey]hosts.Host)
 	for _, host := range state.Hosts {
-		if host.IsGood() {
+		if host.IsGood() && host.Settings.AcceptingContracts {
 			hostsMap[host.PublicKey] = host
 		}
 	}

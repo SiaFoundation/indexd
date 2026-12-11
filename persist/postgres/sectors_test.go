@@ -17,6 +17,7 @@ import (
 	"go.sia.tech/core/types"
 	"go.sia.tech/indexd/accounts"
 	"go.sia.tech/indexd/contracts"
+	"go.sia.tech/indexd/geoip"
 	"go.sia.tech/indexd/slabs"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
@@ -1271,6 +1272,17 @@ func TestPinSlabsBadHost(t *testing.T) {
 	if _, err := store.PinSlabs(proto.Account{1}, nextCheck, slab2); err == nil || !errors.Is(err, slabs.ErrBadHosts) {
 		t.Fatalf("expected error %v, got %v", slabs.ErrBadHosts, err)
 	}
+
+	// a host that doesn't accept contracts is bad too
+	hk3 := store.addTestHost(t)
+	store.addTestContract(t, hk3)
+	if err := store.UpdateHostScan(hk3, proto.HostSettings{AcceptingContracts: false}, geoip.Location{}, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	_, slab3 := newSlab(1, hk3)
+	if _, err := store.PinSlabs(proto.Account{1}, nextCheck, slab3); !errors.Is(err, slabs.ErrBadHosts) {
+		t.Fatalf("expected error %v, got %v", slabs.ErrBadHosts, err)
+	}
 }
 
 // TestPinSlabsExistingSlabBadHosts asserts that a slab that already exists can
@@ -2082,6 +2094,47 @@ func TestUnhealthySlabsUnrecoverable(t *testing.T) {
 	slices.SortFunc(expected, byDigest)
 	if !slices.Equal(got, expected) {
 		t.Fatalf("expected slabs %v, got %v", expected, got)
+	}
+}
+
+// TestUnhealthySlabsNotAcceptingContracts asserts that sectors pinned to a host
+// that stopped accepting contracts need migration even though its contracts
+// are still good.
+func TestUnhealthySlabsNotAcceptingContracts(t *testing.T) {
+	store := initPostgres(t, zap.NewNop())
+
+	account := proto.Account{1}
+	store.addTestAccount(t, types.PublicKey(account))
+	hk := store.addTestHost(t)
+	fcid := store.addTestContract(t, hk)
+
+	root := frand.Entropy256()
+	slabIDs, err := store.PinSlabs(account, time.Time{}, slabs.SlabPinParams{
+		MinShards: 1,
+		Sectors:   []slabs.PinnedSector{{Root: root, HostKey: hk}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	} else if err := store.PinSectors(fcid, []types.Hash256{root}); err != nil {
+		t.Fatal(err)
+	}
+
+	updateAccepting := func(accepting bool) {
+		t.Helper()
+		if err := store.UpdateHostScan(hk, proto.HostSettings{AcceptingContracts: accepting}, geoip.Location{}, true, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		resetNextRepairAttempt(t, store)
+	}
+
+	updateAccepting(true)
+	if got := collectUnhealthySlabs(t, store); len(got) != 0 {
+		t.Fatalf("expected no unhealthy slabs, got %v", got)
+	}
+
+	updateAccepting(false)
+	if got := collectUnhealthySlabs(t, store); !slices.Equal(got, slabIDs) {
+		t.Fatalf("expected unhealthy slabs %v, got %v", slabIDs, got)
 	}
 }
 

@@ -138,6 +138,12 @@ type (
 	}
 )
 
+// HasRefreshSupport reports whether the host allows refreshing contracts while
+// not accepting new ones.
+func (h Host) HasRefreshSupport() bool {
+	return h.Settings.ProtocolVersion.Cmp(rhp.ProtocolVersion520) >= 0
+}
+
 // HasPoolSupport reports whether the host supports RHP4 balance pools.
 func (h Host) HasPoolSupport() bool {
 	return h.Settings.ProtocolVersion.Cmp(rhp.ProtocolVersion510) >= 0
@@ -172,7 +178,7 @@ type (
 		MaxCollateral       bool `json:"maxCollateral"`
 		ProtocolVersion     bool `json:"protocolVersion"`
 		PriceValidity       bool `json:"priceValidity"`
-		AcceptingContracts  bool `json:"acceptingContracts"`
+		AcceptingContracts  bool `json:"acceptingContracts"` // informational, not part of Usable
 
 		QUIC   bool `json:"quic"`
 		Siamux bool `json:"siamux"`
@@ -224,7 +230,7 @@ func (h *Host) IsGood() bool {
 // It mirrors the host-level checks of the store's good_for_upload predicate
 // except for the check on whether the host has a contract with capacity > size.
 func (h *Host) GoodForUpload() bool {
-	return h.IsGood() && h.StuckSince.IsZero() && h.Settings.RemainingStorage > 0
+	return h.IsGood() && h.Settings.AcceptingContracts && h.StuckSince.IsZero() && h.Settings.RemainingStorage > 0
 }
 
 // Location returns the geoip location of the host.
@@ -265,8 +271,10 @@ var GoodUsability = Usability{
 	FreeSectorPrice: true,
 }
 
-// Usable returns true if all checks passed.
+// Usable returns true if all checks passed. Hosts that don't accept contracts
+// are still usable for reads.
 func (u Usability) Usable() bool {
+	u.AcceptingContracts = true
 	return u == GoodUsability
 }
 
@@ -287,9 +295,6 @@ func (u Usability) FailedChecks() []string {
 	}
 	if !u.PriceValidity {
 		reasons = append(reasons, "PriceValidity")
-	}
-	if !u.AcceptingContracts {
-		reasons = append(reasons, "AcceptingContracts")
 	}
 	if !u.QUIC {
 		reasons = append(reasons, "QUIC")

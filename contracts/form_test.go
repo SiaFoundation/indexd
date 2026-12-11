@@ -462,7 +462,7 @@ func TestPerformContractFormation(t *testing.T) {
 
 	var bad []hosts.Host
 	badUsability := goodHost(7)
-	badUsability.Usability.AcceptingContracts = false
+	badUsability.Usability.Uptime = false
 	hm.settings[badUsability.PublicKey] = goodSettings
 	store.addTestHost(t, badUsability)
 	bad = append(bad, badUsability)
@@ -639,9 +639,8 @@ func TestPerformContractFormation(t *testing.T) {
 	}
 	assertGoodContracts(6, 5, 1)
 
-	// mark one of the good hosts as bad
+	// one of the good hosts stops accepting contracts
 	good[1].Settings.AcceptingContracts = false
-	good[1].Usability.AcceptingContracts = false
 	store.addTestHost(t, good[1]) // update host
 	hm.settings[good[1].PublicKey] = good[1].Settings
 
@@ -684,6 +683,37 @@ func TestPerformContractFormation(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertGoodContracts(7, 7, 1)
+
+	// another host stops accepting contracts
+	newGoodHost.Settings.AcceptingContracts = false
+	store.addTestHost(t, newGoodHost)
+	hm.settings[newGoodHost.PublicKey] = newGoodHost.Settings
+
+	// its contract is still good for funding, so nothing happens
+	if err := cm.PerformContractFormation(context.Background(), maintenanceSettings, blockHeight, log); err != nil {
+		t.Fatal(err)
+	}
+	assertGoodContracts(7, 7, 1)
+
+	// once drained, the contract isn't refreshed since the host doesn't
+	// support refreshing while not accepting contracts
+	reviseHostContract(newGoodHost.PublicKey, func(c contracts.Contract) {
+		store.setContractRemainingAllowance(t, c.ID, types.ZeroCurrency)
+	})
+	if err := cm.PerformContractFormation(context.Background(), maintenanceSettings, blockHeight, log); err != nil {
+		t.Fatal(err)
+	}
+	assertGoodContracts(7, 7, 1)
+
+	// after updating, the contract is refreshed but no contract is formed to
+	// replace the host
+	newGoodHost.Settings.ProtocolVersion = rhp.ProtocolVersion520
+	store.addTestHost(t, newGoodHost)
+	hm.settings[newGoodHost.PublicKey] = newGoodHost.Settings
+	if err := cm.PerformContractFormation(context.Background(), maintenanceSettings, blockHeight, log); err != nil {
+		t.Fatal(err)
+	}
+	assertGoodContracts(8, 7, 2)
 }
 
 func newTestRevision(hk types.PublicKey) types.V2FileContract {

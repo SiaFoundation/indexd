@@ -155,6 +155,7 @@ type (
 		BlockedReasons      []string               `json:"blockedReasons"`
 		StuckSince          *time.Time             `json:"stuckSince,omitempty"`
 		Usable              bool                   `json:"usable"`
+		AcceptingContracts  bool                   `json:"acceptingContracts"`
 		GoodForUpload       bool                   `json:"goodForUpload"`
 	}
 
@@ -736,8 +737,10 @@ func (m *HostManager) unblockUsableHosts(ctx context.Context) (int, error) {
 	}
 
 	// removing reasons not present on a host is a no-op, so strip all usability
-	// reasons unconditionally while preserving manual blocklist reasons.
-	unblocked, err := m.store.RemoveBlocklistReasons(toUnblock, Usability{}.FailedChecks())
+	// reasons unconditionally while preserving manual blocklist reasons. Also
+	// strip the removed "AcceptingContracts" check.
+	reasons := append(Usability{}.FailedChecks(), "AcceptingContracts")
+	unblocked, err := m.store.RemoveBlocklistReasons(toUnblock, reasons)
 	if err != nil {
 		return 0, fmt.Errorf("failed to remove usability blocklist reasons: %w", err)
 	}

@@ -1139,6 +1139,23 @@ func TestHostStats(t *testing.T) {
 		t.Fatal("expected hk2 to not be good for upload when stuck")
 	}
 
+	// hk2 stops accepting contracts — still usable but not good for upload
+	settings := newTestHostSettings(hk2)
+	settings.AcceptingContracts = false
+	if err := store.UpdateStuckHosts(nil); err != nil {
+		t.Fatal(err)
+	} else if err := store.UpdateHostScan(hk2, settings, geoip.Location{}, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	stats, err = store.HostStats(0, 10)
+	if err != nil {
+		t.Fatal(err)
+	} else if stats[0].PublicKey != hk2 {
+		t.Fatalf("expected stats[0] to be hk2, got %v", stats[0].PublicKey)
+	} else if !stats[0].Usable || stats[0].AcceptingContracts || stats[0].GoodForUpload {
+		t.Fatalf("expected hk2 to be usable, not accepting contracts and not good for upload, got %+v", stats[0])
+	}
+
 	// block hk2 — should no longer be usable or good for upload
 	if err := store.BlockHosts([]types.PublicKey{hk2}, []string{"test"}); err != nil {
 		t.Fatal(err)

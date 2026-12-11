@@ -79,7 +79,6 @@ const (
 	settings_max_collateral >= settings_collateral * globals.one_tb * globals.contracts_period AND
 	settings_version >= globals.host_min_version AND
 	settings_valid_until >= last_successful_scan + INTERVAL '15 minutes' AND
-	settings_accepting_contracts AND
 	has_quic AND
 	has_siamux AND
 	settings_contract_price <= globals.one_sc AND
@@ -796,7 +795,7 @@ WITH ` + sqlGlobalsCTE + `, hosts AS (
 		last_successful_scan IS NOT NULL AS has_settings,
 		(get_byte(settings_protocol_version, 0) << 16) + (get_byte(settings_protocol_version, 1) << 8) + (get_byte(settings_protocol_version, 2)) as settings_version,
 		has_quic, has_siamux,
-		(stuck_since IS NULL AND settings_remaining_storage > 0) AS good_for_upload
+		(settings_accepting_contracts AND stuck_since IS NULL AND settings_remaining_storage > 0) AS good_for_upload
 	FROM hosts
 	WHERE last_successful_scan IS NOT NULL
 )

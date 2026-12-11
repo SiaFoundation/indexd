@@ -330,6 +330,12 @@ func TestSectorsToMigrate(t *testing.T) {
 	allContracts := []contracts.Contract{goodContract, badContract, sameLocationContract}
 	assertResult(allHosts, allContracts, []int{1, 2}, nil)
 
+	// a host that doesn't accept contracts is migrated away from, even if it
+	// is usable
+	notAccepting := goodHost
+	notAccepting.Settings.AcceptingContracts = false
+	assertResult([]hosts.Host{notAccepting, goodHostNoContract, sameLocationHost}, allContracts, []int{0, 1, 2}, nil)
+
 	// prepare a bunch of hosts and contracts which can't be used for repairs
 	badHost2 := newHost(false, false)
 	cBadHost2 := newContract(badHost2.PublicKey, true)

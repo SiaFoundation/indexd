@@ -1432,7 +1432,7 @@ components:
           description: Whether the host's prices validity exceeds the minimum required validity
         acceptingContracts:
           type: boolean
-          description: Whether the host is currently accepting new contracts
+          description: Whether the host is currently accepting new contracts. Informational only, hosts not accepting contracts are still usable.
         quic:
           type: boolean
           description: Whether the host supports QUIC on a valid port
@@ -1766,9 +1766,12 @@ components:
           usable:
             type: boolean
             description: Whether the host is considered usable
+          acceptingContracts:
+            type: boolean
+            description: Whether the host is accepting new contracts
           goodForUpload:
             type: boolean
-            description: Whether the host is usable, not stuck, and has remaining storage
+            description: Whether the host is usable, accepting contracts, not stuck, and has remaining storage
 
     AggregatedHostStatsResponse:
       type: object
@@ -1780,7 +1783,7 @@ components:
         goodForUpload:
           type: integer
           format: uint64
-          description: Number of hosts that are good for uploading to (hosts that are usable, not stuck and have remaining storage)
+          description: Number of hosts that are good for uploading to (hosts that are usable, accepting contracts, not stuck and have remaining storage)
         totalScans:
           type: integer
           format: int64

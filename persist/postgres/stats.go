@@ -332,7 +332,7 @@ func (s *Store) AggregatedHostStats() (stats hosts.AggregatedHostStats, err erro
 			)
 			SELECT
 				COUNT(DISTINCT c.host_id),
-				COUNT(DISTINCT c.host_id) FILTER (WHERE h.settings_remaining_storage > 0)
+				COUNT(DISTINCT c.host_id) FILTER (WHERE h.settings_accepting_contracts AND h.settings_remaining_storage > 0)
 			FROM contracts c
 			INNER JOIN hosts h ON c.host_id = h.id
 			CROSS JOIN globals
@@ -429,7 +429,8 @@ func (s *Store) HostStats(offset, limit int) ([]hosts.HostStats, error) {
 				h.blocked_reasons,
 				h.stuck_since,
 				h.usable,
-				h.usable AND h.stuck_since IS NULL AND h.settings_remaining_storage > 0 AS good_for_upload
+				h.settings_accepting_contracts,
+				h.usable AND h.settings_accepting_contracts AND h.stuck_since IS NULL AND h.settings_remaining_storage > 0 AS good_for_upload
 			FROM selected_hosts h
 			LEFT JOIN LATERAL (
 			SELECT
@@ -469,6 +470,7 @@ func (s *Store) HostStats(offset, limit int) ([]hosts.HostStats, error) {
 				&hs.BlockedReasons,
 				&stuckSince,
 				&hs.Usable,
+				&hs.AcceptingContracts,
 				&hs.GoodForUpload,
 			); err != nil {
 				return err

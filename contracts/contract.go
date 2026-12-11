@@ -198,6 +198,17 @@ func (c Contract) GoodForAppend(settings proto.HostSettings, renewWindow, height
 
 // GoodForRefresh indicates whether a contract is likely to succeed refreshing.
 func (c Contract) GoodForRefresh(settings proto.HostSettings, fundTarget types.Currency, renewWindow, height, period uint64) error {
+	if err := c.GoodForFundingRefresh(settings, fundTarget, renewWindow, height); err != nil {
+		return err
+	} else if maxRenewableSize := maxRenewableContractSize(settings, period); c.Size >= maxRenewableSize {
+		return fmt.Errorf("contract has reached maximum renewable size: %d >= %d", c.Size, maxRenewableSize)
+	}
+	return nil
+}
+
+// GoodForFundingRefresh is like GoodForRefresh but allows full contracts,
+// for refreshes that only top up account funding.
+func (c Contract) GoodForFundingRefresh(settings proto.HostSettings, fundTarget types.Currency, renewWindow, height uint64) error {
 	if c.inRenewWindow(renewWindow, height) {
 		return fmt.Errorf("contract is in renew window")
 	}
@@ -213,12 +224,9 @@ func (c Contract) GoodForRefresh(settings proto.HostSettings, fundTarget types.C
 	} else {
 		totalCollateral = c.TotalCollateral.Add(collateral)
 	}
-	maxRenewableSize := maxRenewableContractSize(settings, period)
 	switch {
 	case !c.Good:
 		return fmt.Errorf("contract is not good")
-	case c.Size >= maxRenewableSize:
-		return fmt.Errorf("contract has reached maximum renewable size: %d >= %d", c.Size, maxRenewableSize)
 	case c.ProofHeight <= height:
 		return fmt.Errorf("contract is not revisable")
 	case totalCollateral.Cmp(settings.MaxCollateral) > 0:
