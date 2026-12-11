@@ -150,13 +150,34 @@ func (rm *RevisionManager) syncRevision(ctx context.Context, contractID types.Fi
 		usage.Storage = revision.RemainingAllowance().Sub(resp.Contract.RemainingAllowance())
 	}
 
-	// update latest revision
-	contract := rhp.ContractRevision{ID: contractID, Revision: resp.Contract}
-	if err = rm.store.UpdateContractRevision(contract, usage); err != nil {
-		rm.log.Error("failed to update contract revision", zap.Stringer("contractID", contractID), zap.Error(err))
+	// update latest revision, the host might not be ahead of us
+	if resp.Contract.RevisionNumber > revision.RevisionNumber {
+		contract := rhp.ContractRevision{ID: contractID, Revision: resp.Contract}
+		if err := rm.store.UpdateContractRevision(contract, usage); err != nil {
+			return types.V2FileContract{}, false, fmt.Errorf("failed to update contract revision: %w", err)
+		}
 	}
 
 	return resp.Contract, resp.Renewed, nil
+}
+
+// SyncRevision fetches the latest revision of the specified locked contract
+// from the host and updates the local revision.
+func (rm *RevisionManager) SyncRevision(ctx context.Context, lc *LockedContract) error {
+	contract, renewed, err := rm.store.ContractRevision(lc.id)
+	if err != nil {
+		return fmt.Errorf("failed to fetch contract revision: %w", err)
+	} else if renewed {
+		return ErrContractRenewed
+	}
+
+	_, renewed, err = rm.syncRevision(ctx, lc.id, contract.Revision)
+	if err != nil {
+		return fmt.Errorf("failed to sync revision: %w", err)
+	} else if renewed {
+		return ErrContractRenewed
+	}
+	return nil
 }
 
 // WithRevision retrieves the current revision of the specified locked contract

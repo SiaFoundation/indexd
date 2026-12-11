@@ -79,7 +79,7 @@ func (s *Store) MarkSectorsLost(hostKey types.PublicKey, roots []types.Hash256) 
 		}
 
 		detached := pinned + unpinned
-		if _, err := tx.Exec(ctx, `UPDATE sectors SET host_id = NULL, contract_sectors_map_id = NULL WHERE id = ANY($1)`, sectorIDs); err != nil {
+		if err := detachLostSectors(ctx, tx, sectorIDs); err != nil {
 			return fmt.Errorf("failed to mark sectors as lost: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `UPDATE hosts SET lost_sectors = lost_sectors + $1 WHERE id = $2`, lost, hostID); err != nil {
@@ -248,7 +248,7 @@ func (s *Store) markFailingSectorsLostBatch(hostKey types.PublicKey, maxChecks, 
 		}
 
 		detached = pinned + unpinned
-		if _, err := tx.Exec(ctx, `UPDATE sectors SET host_id = NULL, contract_sectors_map_id = NULL WHERE id = ANY($1)`, sectorIDs); err != nil {
+		if err := detachLostSectors(ctx, tx, sectorIDs); err != nil {
 			return fmt.Errorf("failed to mark failing sectors as lost: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `UPDATE hosts SET lost_sectors = lost_sectors + $1 WHERE id = $2`, lost, hostID); err != nil {
@@ -949,12 +949,21 @@ func (s *Store) PinSectors(contractID types.FileContractID, roots []types.Hash25
 		sectorIDs, _, unpinned, unpinnable, err := scanSectorIDs(rows)
 		if err != nil {
 			return fmt.Errorf("failed to scan sectors: %w", err)
-		} else if len(sectorIDs) == 0 {
-			return nil
 		}
 
-		if _, err := tx.Exec(ctx, `UPDATE sectors SET host_id = $1, contract_sectors_map_id = $2, consecutive_failed_checks = CASE WHEN host_id IS NULL THEN 0 ELSE consecutive_failed_checks END WHERE id = ANY($3)`, hostID, contractMapID, sectorIDs); err != nil {
-			return fmt.Errorf("failed to pin sectors: %w", err)
+		if len(sectorIDs) > 0 {
+			if _, err := tx.Exec(ctx, `UPDATE sectors SET host_id = $1, contract_sectors_map_id = $2, consecutive_failed_checks = CASE WHEN host_id IS NULL THEN 0 ELSE consecutive_failed_checks END WHERE id = ANY($3)`, hostID, contractMapID, sectorIDs); err != nil {
+				return fmt.Errorf("failed to pin sectors: %w", err)
+			}
+		}
+		// pinning trashes roots before appending them, clear the ones that
+		// are pinned to the contract now. the others stay trashed since
+		// their slab was deleted or migrated
+		if _, err := tx.Exec(ctx, `DELETE FROM sector_trash t
+			WHERE t.contract_sectors_map_id = $1 AND t.sector_root = ANY($2) AND EXISTS (
+				SELECT 1 FROM sectors s WHERE s.sector_root = t.sector_root AND s.contract_sectors_map_id = $1
+			)`, contractMapID, sqlRoots); err != nil {
+			return fmt.Errorf("failed to clear trash of pinned sectors: %w", err)
 		}
 
 		newlyPinned := unpinned + unpinnable
@@ -1268,6 +1277,27 @@ func (s *Store) MigrateSector(root types.Hash256, hostKey types.PublicKey) (migr
 		return nil
 	})
 	return
+}
+
+// detachLostSectors detaches the given sectors from their host and contract
+// and trashes them. The sector trash trigger is only skipped for the duration
+// of the update so later statements in the transaction still trash sectors.
+func detachLostSectors(ctx context.Context, tx *txn, sectorIDs []int64) error {
+	if _, err := tx.Exec(ctx, sqlSkipSectorTrash); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `WITH detached AS (
+		UPDATE sectors SET host_id = NULL, contract_sectors_map_id = NULL
+		WHERE id = ANY($1)
+		RETURNING OLD.contract_sectors_map_id, OLD.sector_root
+	)
+	INSERT INTO sector_trash (contract_sectors_map_id, sector_root)
+	SELECT contract_sectors_map_id, sector_root FROM detached WHERE contract_sectors_map_id IS NOT NULL
+	ON CONFLICT (contract_sectors_map_id, sector_root) DO UPDATE SET id = EXCLUDED.id`, sectorIDs); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `SET LOCAL indexd.skip_sector_trash = 'off'`)
+	return err
 }
 
 func updateSectorStats(ctx context.Context, tx *txn, pinnedDelta, unpinnedDelta, unpinnableDelta, lostDelta int64) error {

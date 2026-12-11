@@ -144,6 +144,10 @@ func (s ContractsStatsResponse) PrometheusMetric() (metrics []prometheus.Metric)
 			Value: float64(s.Renewing),
 		},
 		{
+			Name:  "indexd_contracts_pending_prune_backfills",
+			Value: float64(s.PendingPruneBackfills),
+		},
+		{
 			Name:  "indexd_contracts_tax",
 			Value: s.ContractTax.Siacoins(),
 		},
@@ -344,6 +348,10 @@ func (s SectorsStatsResponse) PrometheusMetric() (metrics []prometheus.Metric) {
 		{
 			Name:  "indexd_num_unpinned_sectors",
 			Value: float64(s.Unpinned),
+		},
+		{
+			Name:  "indexd_num_trashed_sectors",
+			Value: float64(s.Trashed),
 		},
 		{
 			Name:  "indexd_num_lost_sectors",
