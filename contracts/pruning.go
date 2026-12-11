@@ -137,10 +137,12 @@ loop:
 
 // pruneWalk tracks a walk over a contract's roots so a failed pass resumes
 // where it stopped. It's only kept in memory, a restart starts a fresh walk.
+// A resumed walk reloads its trash up to maxTrashID.
 type pruneWalk struct {
-	end     uint64                  // exclusive end of the roots left to check
-	trash   map[types.Hash256]int64 // trashed roots covered by the walk
-	updated time.Time
+	end        uint64 // exclusive end of the roots left to check
+	maxTrashID int64  // highest trash ID in the snapshot
+	full       bool   // snapshot hit pruneTrashLimit
+	updated    time.Time
 }
 
 // pruneContract runs one pruning pass over the contract and reports whether
@@ -166,27 +168,40 @@ func (cm *ContractManager) pruneContract(ctx context.Context, contractID types.F
 	cm.pruneWalksMu.Unlock()
 
 	if !resume {
-		trash, err := cm.store.ContractSectorTrash(contractID, pruneTrashLimit)
-		if err != nil {
-			return 0, false, fmt.Errorf("failed to fetch contract sector trash: %w", err)
-		} else if len(trash) == 0 {
-			return 0, false, nil
+		walk = pruneWalk{end: math.MaxUint64, maxTrashID: math.MaxInt64}
+	}
+
+	// trash IDs only grow, so this reloads what's left of the snapshot
+	trash, err := cm.store.ContractSectorTrash(contractID, walk.maxTrashID, pruneTrashLimit)
+	if err != nil {
+		return 0, false, fmt.Errorf("failed to fetch contract sector trash: %w", err)
+	} else if len(trash) == 0 {
+		// more trash may be past maxTrashID
+		return 0, walk.full, nil
+	}
+	if !resume {
+		walk.maxTrashID = 0
+		for _, id := range trash {
+			walk.maxTrashID = max(walk.maxTrashID, id)
 		}
-		walk = pruneWalk{end: math.MaxUint64, trash: trash}
+		walk.full = len(trash) == pruneTrashLimit
 	}
 
 	// walk backwards, FreeSectors fills holes from the tail with checked roots
 	var pruned int
 	for walk.end > 0 {
-		n, next, err := cm.pruneContractBatch(ctx, contractID, walk.end, walk.trash)
+		n, next, err := cm.pruneContractBatch(ctx, contractID, walk.end, trash)
 		pruned += n
 		if errors.Is(err, ErrContractRenewed) {
 			return pruned, false, nil
 		} else if err != nil {
-			walk.updated = time.Now()
-			cm.pruneWalksMu.Lock()
-			cm.pruneWalks[contractID] = walk
-			cm.pruneWalksMu.Unlock()
+			// a walk without progress isn't worth resuming
+			if walk.end != math.MaxUint64 {
+				walk.updated = time.Now()
+				cm.pruneWalksMu.Lock()
+				cm.pruneWalks[contractID] = walk
+				cm.pruneWalksMu.Unlock()
+			}
 			return pruned, false, err
 		}
 		walk.end = next
@@ -194,10 +209,10 @@ func (cm *ContractManager) pruneContract(ctx context.Context, contractID types.F
 
 	// a full walk also clears trashed roots that are gone from the host,
 	// trash re-added during the walk has a new ID and stays
-	if err := cm.store.DeleteSectorTrash(contractID, slices.Collect(maps.Values(walk.trash))); err != nil {
+	if err := cm.store.DeleteSectorTrash(contractID, slices.Collect(maps.Values(trash))); err != nil {
 		return pruned, false, fmt.Errorf("failed to delete sector trash: %w", err)
 	}
-	return pruned, len(walk.trash) == pruneTrashLimit, nil
+	return pruned, walk.full, nil
 }
 
 // backfillContractTrash trashes the roots of a contract that predates the

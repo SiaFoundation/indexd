@@ -138,7 +138,7 @@ type (
 		MarkUnrenewableContractsBad(maxProofHeight uint64) error
 		MarkSectorsUnpinnable(threshold time.Time) error
 		PinSectors(contractID types.FileContractID, roots []types.Hash256) error
-		ContractSectorTrash(contractID types.FileContractID, limit int) (map[types.Hash256]int64, error)
+		ContractSectorTrash(contractID types.FileContractID, maxID int64, limit int) (map[types.Hash256]int64, error)
 		DeleteSectorTrash(contractID types.FileContractID, ids []int64) error
 		PruneBackfillEnd(contractID types.FileContractID) (uint64, error)
 		UpdatePruneBackfillEnd(contractID types.FileContractID, end uint64) error

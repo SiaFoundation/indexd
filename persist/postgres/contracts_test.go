@@ -818,7 +818,7 @@ func TestPrunableContractRoots(t *testing.T) {
 	assertTrashed(3)
 
 	// deleting the oldest root's trash only removes its entry
-	if trash, err := store.ContractSectorTrash(fcid1, 1); err != nil {
+	if trash, err := store.ContractSectorTrash(fcid1, math.MaxInt64, 1); err != nil {
 		t.Fatal(err)
 	} else if id, ok := trash[roots[1]]; len(trash) != 1 || !ok {
 		t.Fatalf("expected root 1, got %v", trash)
@@ -2687,7 +2687,7 @@ func (s *Store) addTestContract(t testing.TB, hk types.PublicKey, fcids ...types
 // contractTrash returns the contract's trash.
 func (s *Store) contractTrash(t testing.TB, contractID types.FileContractID) map[types.Hash256]int64 {
 	t.Helper()
-	trash, err := s.ContractSectorTrash(contractID, 100)
+	trash, err := s.ContractSectorTrash(contractID, math.MaxInt64, 100)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -449,7 +449,7 @@ func TestPruneContractRevisedBetweenBatches(t *testing.T) {
 	// host has r1-r7, only r1 and r4 are pinned and the rest is trashed
 	store.addPinnedSectors(t, hk, fcid, []types.Hash256{r1, r4})
 	store.addTrashedSectors(t, hk, fcid, []types.Hash256{r2, r3, r5, r6, r7})
-	trash, err := store.ContractSectorTrash(fcid, 100)
+	trash, err := store.ContractSectorTrash(fcid, math.MaxInt64, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
