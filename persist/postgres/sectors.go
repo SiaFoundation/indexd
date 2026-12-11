@@ -269,7 +269,8 @@ func (s *Store) markFailingSectorsLostBatch(hostKey types.PublicKey, maxChecks, 
 
 // PinSlabs adds slabs to the database for pinning. The slabs are associated
 // with the provided account. A sector's reported upload time, capped at now,
-// becomes its uploaded_at.
+// becomes its uploaded_at. A slab with lost sectors is only attached to the
+// account if it already exists, leaving its stored sectors untouched.
 func (s *Store) PinSlabs(account proto.Account, nextIntegrityCheck time.Time, toPin ...slabs.SlabPinParams) ([]slabs.SlabID, error) {
 	var digests []slabs.SlabID
 	err := s.transaction(func(ctx context.Context, tx *txn) error {
@@ -340,6 +341,7 @@ func (s *Store) pinSlabs(ctx context.Context, tx *txn, account proto.Account, ne
 	}
 
 	var newPinnedData, newPinnedSize uint64
+	var reboundSectors []int64
 	for idx, slab := range toPin {
 		digest := digests[idx]
 
@@ -349,12 +351,7 @@ func (s *Store) pinSlabs(ctx context.Context, tx *txn, account proto.Account, ne
 		err = tx.QueryRow(ctx, `
 		INSERT INTO slabs (digest, encryption_key, min_shards, version)
 		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (digest) DO UPDATE SET
-			pinned_at = NOW(),
-			unrecoverable_since = NULL,
-			unrecoverable_reason = NULL,
-			consecutive_failed_repairs = CASE WHEN slabs.unrecoverable_reason IS NOT NULL THEN 0 ELSE slabs.consecutive_failed_repairs END,
-			next_repair_attempt = CASE WHEN slabs.unrecoverable_reason IS NOT NULL THEN NOW() ELSE slabs.next_repair_attempt END
+		ON CONFLICT (digest) DO UPDATE SET pinned_at = NOW()
 		RETURNING id, (xmax <> 0)
 		`, sqlHash256(digest), sqlHash256(slab.EncryptionKey), slab.MinShards, slab.Version).Scan(&slabID, &existingSlab)
 		if err != nil {
@@ -375,6 +372,13 @@ func (s *Store) pinSlabs(ctx context.Context, tx *txn, account proto.Account, ne
 		if res.RowsAffected() > 0 {
 			newPinnedData += slab.DataSize()
 			newPinnedSize += slab.Size()
+		}
+
+		if slab.HasLostSectors() {
+			if !existingSlab {
+				return nil, fmt.Errorf("%w: slab %d: a new slab requires a host key for every sector", slabs.ErrInvalidPinParams, idx)
+			}
+			continue
 		}
 
 		if !existingSlab {
@@ -433,6 +437,7 @@ func (s *Store) pinSlabs(ctx context.Context, tx *txn, account proto.Account, ne
 			unpinnedDeltas = append(unpinnedDeltas, unpinnedDelta{hostID: hostID.Int64, delta: 1})
 			if existed {
 				rebound++
+				reboundSectors = append(reboundSectors, sectorIDs[i])
 			}
 		}
 		br.Close()
@@ -475,6 +480,23 @@ func (s *Store) pinSlabs(ctx context.Context, tx *txn, account proto.Account, ne
 		}
 		if err = tx.Tx.SendBatch(ctx, batch).Close(); err != nil {
 			return nil, fmt.Errorf("failed to insert slab sectors: %w", err)
+		}
+	}
+
+	// a rebound sector may make every slab that references it repairable
+	// again, including slabs outside this request, so their repair state is
+	// reset. Only slabs with repair state are touched: locking a slab after
+	// its sectors can deadlock with a concurrent pin or unpin of a slab
+	// sharing the sector, which the transaction retries.
+	if len(reboundSectors) > 0 {
+		if _, err := tx.Exec(ctx, `
+		UPDATE slabs SET
+			unrecoverable_since = NULL,
+			unrecoverable_reason = NULL,
+			consecutive_failed_repairs = CASE WHEN unrecoverable_reason IS NOT NULL THEN 0 ELSE consecutive_failed_repairs END,
+			next_repair_attempt = CASE WHEN unrecoverable_reason IS NOT NULL THEN NOW() ELSE next_repair_attempt END
+		WHERE unrecoverable_since IS NOT NULL AND id IN (SELECT slab_id FROM slab_sectors WHERE sector_id = ANY($1))`, reboundSectors); err != nil {
+			return nil, fmt.Errorf("failed to reset repair state: %w", err)
 		}
 	}
 

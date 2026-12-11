@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	proto "go.sia.tech/core/rhp/v4"
@@ -47,9 +48,6 @@ var (
 	// ErrSlabInUse is returned when attempting to unpin a slab that is still
 	// referenced by one of the account's objects.
 	ErrSlabInUse = errors.New("slab is in use by an object")
-
-	// ErrUnrecoverable is returned when a slab is unrecoverable, meaning it cannot be repaired or migrated.
-	ErrUnrecoverable = errors.New("slab is unrecoverable")
 
 	// ErrBadHosts is returned when attempting to pin a slab with too many
 	// sectors on bad hosts. It is only returned for a slab that doesn't exist
@@ -187,6 +185,12 @@ func slabDigest(version uint8, minShards uint, ec [32]byte, sectors []PinnedSect
 	return SlabID(hasher.Sum())
 }
 
+// HasLostSectors reports whether any sector has a zero host key, which is how
+// a lost sector awaiting migration is returned.
+func (s SlabPinParams) HasLostSectors() bool {
+	return slices.ContainsFunc(s.Sectors, func(sector PinnedSector) bool { return sector.HostKey == (types.PublicKey{}) })
+}
+
 // Size returns the size of the slab in bytes including redundancy.
 func (s SlabPinParams) Size() uint64 {
 	return uint64(len(s.Sectors)) * proto.SectorSize
@@ -201,6 +205,8 @@ func (s SlabPinParams) DataSize() uint64 {
 // Validate checks if the SlabPinParams are valid. It ensures that the
 // encryption key is set, the minimum number of shards is met, and that the
 // sectors have unique host keys, non-empty roots and recent upload times.
+// The host key and upload time checks are skipped for a slab with lost
+// sectors, see HasLostSectors.
 func (s SlabPinParams) Validate(now time.Time) error {
 	if s.Version > maxSlabVersion {
 		return fmt.Errorf("%w: %d", ErrUnsupportedSlabVersion, s.Version)
@@ -210,12 +216,13 @@ func (s SlabPinParams) Validate(now time.Time) error {
 		return err
 	}
 
+	lost := s.HasLostSectors()
 	hks := make(map[types.PublicKey]struct{}, len(s.Sectors))
 	for i, sector := range s.Sectors {
 		if sector.Root == (types.Hash256{}) {
 			return fmt.Errorf("sector %d invalid: root is empty", i)
-		} else if sector.HostKey == (types.PublicKey{}) {
-			return fmt.Errorf("sector %d invalid: host key is empty", i)
+		} else if lost {
+			continue
 		} else if _, exists := hks[sector.HostKey]; exists {
 			return fmt.Errorf("sector %d is invalid: duplicate host key %q", i, sector.HostKey)
 		} else if sector.UploadedAt != nil {
