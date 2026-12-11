@@ -1,3 +1,32 @@
+## 0.6.6 (2026-12-11)
+
+### Features
+
+#### Add an admin endpoint to fetch the slabs of an object
+
+`GET /object/:objectkey/slabs` returns the slab slices of a pinned object,
+including blocked objects, so admins can locate data the app API refuses to
+serve.
+
+#### Add an expiring preservation hold to the object blocklist
+
+`[PUT] /objects/blocklist/:objectkey` now accepts a `preserveUntil` timestamp.
+Until it passes, accounts can not delete the blocked object and pruning keeps it.
+
+#### Added log file rotation
+
+The log file is now rotated once it reaches `log.file.maxSize` MB (default 100). Up to `log.file.maxBackups` (default 10) compressed backups are kept. Set `maxSize` to 0 to disable rotation.
+
+#### Allow setting a friendly name and description for apps
+
+The `[PATCH] /account/:accountkey` admin route now accepts a `friendlyName` and `friendlyDescription` to label the apps attached to a connect key. This makes it easier to tell apart multiple accounts with the same app ID registered with the same connect key. The `[GET] /accounts` endpoint can now also be sorted by `lastUsed` using the `sortby` and `desc` query parameters.
+
+### Fixes
+
+- Prevent multiple indexers from pruning the same contract
+- Tweak pruning config
+- Update coreutils to v0.25.5
+
 ## 0.6.5 (2026-11-25)
 
 ### Fixes

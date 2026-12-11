@@ -1,4 +1,4 @@
-module go.sia.tech/indexd // v0.6.5
+module go.sia.tech/indexd // v0.6.6
 
 go 1.27.0
 
