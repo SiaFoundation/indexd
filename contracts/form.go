@@ -101,11 +101,12 @@ func withinGougingLeeway(cost, limit types.Currency) bool {
 }
 
 type candidateContract struct {
-	host           hosts.Host
-	contract       Contract
-	goodForRefresh error
-	goodForFunding error
-	goodForAppend  error
+	host                  hosts.Host
+	contract              Contract
+	goodForRefresh        error
+	goodForFundingRefresh error
+	goodForFunding        error
+	goodForAppend         error
 }
 
 func (cm *ContractManager) formContract(ctx context.Context, host types.PublicKey, period uint64, fundTarget types.Currency, log *zap.Logger) error {
@@ -291,11 +292,12 @@ func (cm *ContractManager) performContractFormation(ctx context.Context, setting
 
 			// evaluate contract
 			candidate := candidateContract{
-				host:           host,
-				contract:       contract,
-				goodForRefresh: contract.GoodForRefresh(host.Settings, accountFundTarget, settings.RenewWindow, height, settings.Period),
-				goodForFunding: contract.GoodForAccountFunding(accountFundTarget),
-				goodForAppend:  contract.GoodForAppend(host.Settings, settings.RenewWindow, height, settings.Period),
+				host:                  host,
+				contract:              contract,
+				goodForFundingRefresh: contract.GoodForFundingRefresh(host.Settings, accountFundTarget, settings.RenewWindow, height),
+				goodForRefresh:        contract.GoodForRefresh(host.Settings, accountFundTarget, settings.RenewWindow, height, settings.Period),
+				goodForFunding:        contract.GoodForAccountFunding(accountFundTarget),
+				goodForAppend:         contract.GoodForAppend(host.Settings, settings.RenewWindow, height, settings.Period),
 			}
 
 			// determine which contract to use for maintenance with this host.
@@ -381,7 +383,7 @@ func (cm *ContractManager) performContractFormation(ctx context.Context, setting
 	for hostKey, cc := range usableHostContracts {
 		if !cc.host.Settings.AcceptingContracts {
 			// not counted as good, only refreshed to keep accounts funded
-			if cc.goodForFunding != nil && cc.goodForRefresh == nil && cc.host.HasRefreshSupport() {
+			if cc.goodForFunding != nil && cc.goodForFundingRefresh == nil && cc.host.HasRefreshSupport() {
 				log := log.With(zap.Stringer("hostKey", hostKey), zap.Stringer("contractID", cc.contract.ID))
 				log.Debug("refreshing contract with host not accepting contracts", zap.NamedError("reason", cc.goodForFunding))
 				refreshContract(ctx, cc.host, cc.contract, true, log)
