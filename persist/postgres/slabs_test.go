@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"errors"
 	"maps"
@@ -269,7 +268,7 @@ func TestMarkSlabRepaired(t *testing.T) {
 // republishing, standing in for a completed maintenance tick.
 func (s *Store) drainSlabEvents(t testing.TB) {
 	t.Helper()
-	if err := s.RepublishPendingSlabEvents(t.Context()); err != nil {
+	if err := s.RepublishPendingSlabEvents(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -614,8 +613,7 @@ func TestMarkSlabUnrecoverable(t *testing.T) {
 }
 
 // TestRepublishPendingSlabEvents asserts the drain does not hold up ordinary
-// publishing, leaves its work behind when it fails and republishes a flip once
-// it commits.
+// publishing and republishes a flip once it commits.
 func TestRepublishPendingSlabEvents(t *testing.T) {
 	store := initPostgres(t, zap.NewNop())
 
@@ -663,16 +661,14 @@ func TestRepublishPendingSlabEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 	drained := make(chan error, 1)
 	go func() {
-		drained <- store.RepublishPendingSlabEvents(ctx)
+		drained <- store.RepublishPendingSlabEvents()
 		close(drained)
 	}()
 	t.Cleanup(func() { <-drained })
 
-	if !store.waitBlockedBy(t, lockTx, true) {
+	if !store.waitBlockedBy(t, lockTx) {
 		t.Fatal("the drain did not wait for the event row")
 	}
 
@@ -693,20 +689,11 @@ func TestRepublishPendingSlabEvents(t *testing.T) {
 	}
 	cursor = slabs.Cursor{After: events[0].UpdatedAt, Key: events[0].Key}
 
-	// a cancelled drain leaves the queue for the next one
-	cancel()
-	if err := <-drained; !errors.Is(err, context.Canceled) {
-		t.Fatal("unexpected", err)
-	}
-	assertPending(len(markedIDs))
-	if !store.waitBlockedBy(t, lockTx, false) {
-		t.Fatal("the cancelled drain still waits for the event row")
-	}
-
 	if err := lockTx.Commit(t.Context()); err != nil {
 		t.Fatal(err)
+	} else if err := <-drained; err != nil {
+		t.Fatal(err)
 	}
-	store.drainSlabEvents(t)
 	assertPending(0)
 
 	events = store.listEvents(t, account, cursor)
@@ -792,7 +779,7 @@ func TestPinObjectDuringMark(t *testing.T) {
 	}()
 	t.Cleanup(func() { <-pinned })
 
-	if !store.waitBlockedBy(t, lockTx, true) {
+	if !store.waitBlockedBy(t, lockTx) {
 		t.Fatal("the pin did not wait for the event row")
 	}
 
@@ -854,9 +841,9 @@ func TestRepinningDuringRepublish(t *testing.T) {
 
 	// the drain claims the slab's queue row and waits for the event row
 	drained := make(chan error, 1)
-	go func() { drained <- store.RepublishPendingSlabEvents(t.Context()) }()
+	go func() { drained <- store.RepublishPendingSlabEvents() }()
 	t.Cleanup(func() { <-drained })
-	if !store.waitBlockedBy(t, lockTx, true) {
+	if !store.waitBlockedBy(t, lockTx) {
 		t.Fatal("the drain did not wait for the event row")
 	}
 

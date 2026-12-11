@@ -645,8 +645,8 @@ func (s *Store) publishObjectEvents(limit int) error {
 
 // RepublishPendingSlabEvents republishes the events of the objects referencing
 // queued slabs, draining at most one batch.
-func (s *Store) RepublishPendingSlabEvents(ctx context.Context) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+func (s *Store) RepublishPendingSlabEvents() error {
+	return s.transaction(func(ctx context.Context, tx *txn) error {
 		rows, err := tx.Query(ctx, `
 			DELETE FROM slab_republish_queue
 			WHERE id = ANY(ARRAY(

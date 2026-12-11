@@ -824,7 +824,7 @@ func TestDeleteSpaceSlabLockOrder(t *testing.T) {
 		close(deleteErr)
 	}()
 	t.Cleanup(func() { <-deleteErr })
-	if !store.waitBlockedBy(t, lockTx, true) {
+	if !store.waitBlockedBy(t, lockTx) {
 		t.Fatal("space deletion did not wait for the slab lock")
 	} else if _, err := lockTx.Exec(t.Context(), `SELECT slab_id FROM space_slabs WHERE slab_id = $1 FOR UPDATE NOWAIT`, slabID); err != nil {
 		t.Fatalf("space deletion locked the pin before the slab: %v", err)

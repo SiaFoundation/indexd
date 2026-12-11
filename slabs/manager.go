@@ -146,7 +146,7 @@ type (
 		ObjectSlabs(account proto.Account, key types.Hash256, cursor int64, limit int) ([]SlabSlice, error)
 		ObjectStats() (ObjectStats, error)
 		PublishObjectEvents() error
-		RepublishPendingSlabEvents(ctx context.Context) error
+		RepublishPendingSlabEvents() error
 		SharedObject(key types.Hash256) (SharedObject, error)
 
 		// Blocklist methods
@@ -399,8 +399,8 @@ func (m *SlabManager) performObjectEventPublish(context.Context) error {
 
 // performSlabEventRepublish republishes the events of the objects referencing
 // queued slabs.
-func (m *SlabManager) performSlabEventRepublish(ctx context.Context) error {
-	return m.store.RepublishPendingSlabEvents(ctx)
+func (m *SlabManager) performSlabEventRepublish(context.Context) error {
+	return m.store.RepublishPendingSlabEvents()
 }
 
 // performPruneDeletedSlabs prunes deleted slabs, removing those no longer pinned

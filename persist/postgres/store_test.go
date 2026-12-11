@@ -68,9 +68,9 @@ func (s *Store) publishEvents(t testing.TB) {
 	}
 }
 
-// waitBlockedBy polls until whether a backend waits on a lock held by lockTx
-// matches blocked, reporting whether it did within ten seconds.
-func (s *Store) waitBlockedBy(t testing.TB, lockTx pgx.Tx, blocked bool) bool {
+// waitBlockedBy polls until a backend waits on a lock held by lockTx,
+// reporting whether one did within ten seconds.
+func (s *Store) waitBlockedBy(t testing.TB, lockTx pgx.Tx) bool {
 	t.Helper()
 	for range 100 {
 		var waiting bool
@@ -78,7 +78,7 @@ func (s *Store) waitBlockedBy(t testing.TB, lockTx pgx.Tx, blocked bool) bool {
  SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))
 )`, int32(lockTx.Conn().PgConn().PID())).Scan(&waiting); err != nil {
 			t.Fatal(err)
-		} else if waiting == blocked {
+		} else if waiting {
 			return true
 		}
 		time.Sleep(100 * time.Millisecond)

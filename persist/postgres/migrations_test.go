@@ -611,7 +611,7 @@ func TestMigrationQueuesMarkedSlabs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := store.RepublishPendingSlabEvents(ctx); err != nil {
+	if err := store.RepublishPendingSlabEvents(); err != nil {
 		t.Fatal(err)
 	}
 	assertPending("marked", false)
