@@ -3,6 +3,7 @@ package contracts
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"go.sia.tech/core/consensus"
@@ -135,13 +136,12 @@ type (
 		MarkUnrenewableContractsBad(maxProofHeight uint64) error
 		MarkSectorsUnpinnable(threshold time.Time) error
 		PinSectors(contractID types.FileContractID, roots []types.Hash256) error
-		ContractSectorTrash(contractID types.FileContractID, limit int) (uint64, map[types.Hash256]int64, error)
-		UpdatePrunePass(contractID types.FileContractID, end uint64, removed []int64) error
-		FinishPrunePass(contractID types.FileContractID) (bool, error)
+		ContractSectorTrash(contractID types.FileContractID, limit int) (map[types.Hash256]int64, error)
+		DeleteSectorTrash(contractID types.FileContractID, ids []int64) error
 		PruneBackfillEnd(contractID types.FileContractID) (uint64, error)
 		UpdatePruneBackfillEnd(contractID types.FileContractID, end uint64) error
 		AddSectorTrash(contractID types.FileContractID, roots []types.Hash256) error
-		ClassifyContractRoots(contractID types.FileContractID, roots []types.Hash256) (prunable, unpinned []types.Hash256, err error)
+		PrunableContractRoots(contractID types.FileContractID, roots []types.Hash256) ([]types.Hash256, error)
 		PruneExpiredContractElements(maxBlocksSinceExpiry uint64) error
 		PruneContractSectorsMap(maxBlocksSinceExpiry uint64) error
 		RejectPendingContracts(maxFormation time.Time) error
@@ -228,6 +228,9 @@ type (
 		renterKey types.PublicKey
 
 		triggerFundingChan chan struct{}
+
+		pruneWalksMu sync.Mutex
+		pruneWalks   map[types.FileContractID]pruneWalk
 
 		log *zap.Logger
 		tg  *threadgroup.ThreadGroup
@@ -480,6 +483,7 @@ func newContractManager(renterKey types.PublicKey, accounts AccountManager, acco
 		renterKey: renterKey,
 
 		triggerFundingChan: make(chan struct{}, 1),
+		pruneWalks:         make(map[types.FileContractID]pruneWalk),
 
 		log: zap.NewNop(),
 		tg:  threadgroup.New(),

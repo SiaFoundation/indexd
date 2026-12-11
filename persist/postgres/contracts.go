@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -881,122 +880,54 @@ func (tx *updateTx) UpdateContractRenewedTo(contractID types.FileContractID, ren
 	return nil
 }
 
-// ContractSectorTrash returns the end of the contract's pruning pass and its
-// trashed roots mapped to their trash IDs. If no pass is running, it starts one
-// over up to limit trashed roots.
-func (s *Store) ContractSectorTrash(contractID types.FileContractID, limit int) (uint64, map[types.Hash256]int64, error) {
-	var end int64
-	var trash map[types.Hash256]int64
-	err := s.transaction(func(ctx context.Context, tx *txn) error {
-		// reset values from a failed attempt
-		end, trash = 0, nil
-
-		var csmID, passEnd int64
-		err := tx.QueryRow(ctx, `SELECT id, prune_pass_end FROM contract_sectors_map WHERE contract_id = $1`, sqlHash256(contractID)).Scan(&csmID, &passEnd)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		} else if err != nil {
-			return fmt.Errorf("failed to fetch prune pass: %w", err)
-		}
-
-		// resume the pass in progress
-		if passEnd > 0 {
-			trash, err = querySectorTrash(ctx, tx, `SELECT sector_root, id FROM sector_trash WHERE contract_sectors_map_id = $1 AND prune_pass`, csmID)
-			if err != nil {
-				return fmt.Errorf("failed to fetch prune pass trash: %w", err)
-			} else if len(trash) > 0 {
-				end = passEnd
-				return nil
-			}
-		}
-
-		// start a new pass, a resumed pass without trash left restarts too
-		trash, err = querySectorTrash(ctx, tx, `UPDATE sector_trash SET prune_pass = TRUE
-			WHERE id IN (`+sqlOldestContractSectorTrash+`)
-			RETURNING sector_root, id`, sqlHash256(contractID), limit)
-		if err != nil {
-			return fmt.Errorf("failed to start prune pass: %w", err)
-		} else if len(trash) == 0 {
-			return nil
-		}
-		end = math.MaxInt64 // check all roots
-		// trash added during the pass waits for the next scheduled pass
-		if _, err := tx.Exec(ctx, `UPDATE contract_sectors_map SET prune_pass_end = $2,
-			prune_pass_max_trash_id = (SELECT COALESCE(MAX(id), 0) FROM sector_trash WHERE contract_sectors_map_id = $1)
-			WHERE id = $1`, csmID, end); err != nil {
-			return fmt.Errorf("failed to update prune pass end: %w", err)
-		}
-		return nil
-	})
-	return uint64(end), trash, err
-}
-
-// UpdatePrunePass stores the end of the contract's pruning pass and takes the
-// given trash entries out of it.
-func (s *Store) UpdatePrunePass(contractID types.FileContractID, end uint64, removed []int64) error {
-	return s.transaction(func(ctx context.Context, tx *txn) error {
-		if _, err := tx.Exec(ctx, `UPDATE contract_sectors_map SET prune_pass_end = $2 WHERE contract_id = $1`, sqlHash256(contractID), int64(end)); err != nil {
-			return fmt.Errorf("failed to update prune pass end: %w", err)
-		} else if len(removed) == 0 {
-			return nil
-		} else if _, err := tx.Exec(ctx, `UPDATE sector_trash SET prune_pass = FALSE WHERE id = ANY($1)`, removed); err != nil {
-			return fmt.Errorf("failed to remove trash from prune pass: %w", err)
-		}
-		return nil
-	})
-}
-
-// FinishPrunePass ends the contract's pruning pass and clears its trash. It
-// returns whether trash from before the pass is left for another pass.
-func (s *Store) FinishPrunePass(contractID types.FileContractID) (more bool, err error) {
-	err = s.transaction(func(ctx context.Context, tx *txn) error {
-		var csmID, maxTrashID int64
-		err := tx.QueryRow(ctx, `UPDATE contract_sectors_map SET prune_pass_end = 0 WHERE contract_id = $1 RETURNING id, prune_pass_max_trash_id`, sqlHash256(contractID)).Scan(&csmID, &maxTrashID)
-		if errors.Is(err, sql.ErrNoRows) {
-			more = false
-			return nil
-		} else if err != nil {
-			return fmt.Errorf("failed to end prune pass: %w", err)
-		} else if _, err := tx.Exec(ctx, `DELETE FROM sector_trash WHERE contract_sectors_map_id = $1 AND prune_pass`, csmID); err != nil {
-			return fmt.Errorf("failed to clear prune pass trash: %w", err)
-		} else if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM (`+sqlOldestContractSectorTrash+`) oldest WHERE oldest.id <= $3)`, sqlHash256(contractID), 1, maxTrashID).Scan(&more); err != nil {
-			return fmt.Errorf("failed to check for remaining trash: %w", err)
-		}
-		return nil
-	})
-	return
-}
-
-// sqlOldestContractSectorTrash selects the IDs of up to $2 of the oldest
-// trashed roots of contract $1, skipping roots unpinned on the contract's host.
-const sqlOldestContractSectorTrash = `SELECT t.id FROM sector_trash t
-	JOIN contract_sectors_map csm ON csm.id = t.contract_sectors_map_id
-	JOIN contracts c ON c.contract_id = csm.contract_id
-	WHERE csm.contract_id = $1 AND NOT EXISTS (
-		SELECT 1 FROM sectors s
-		WHERE s.sector_root = t.sector_root AND s.contract_sectors_map_id IS NULL AND s.host_id = c.host_id
-	)
-	ORDER BY t.id
-	LIMIT $2`
-
-// querySectorTrash runs a query that selects sector roots and their trash IDs.
-func querySectorTrash(ctx context.Context, tx *txn, query string, args ...any) (map[types.Hash256]int64, error) {
-	rows, err := tx.Query(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
+// ContractSectorTrash returns up to limit of the contract's oldest trashed
+// roots mapped to their trash IDs. Roots unpinned on the contract's host are
+// skipped.
+func (s *Store) ContractSectorTrash(contractID types.FileContractID, limit int) (map[types.Hash256]int64, error) {
 	trash := make(map[types.Hash256]int64)
-	for rows.Next() {
-		var root types.Hash256
-		var id int64
-		if err := rows.Scan((*sqlHash256)(&root), &id); err != nil {
-			return nil, err
+	err := s.transaction(func(ctx context.Context, tx *txn) error {
+		clear(trash) // reset on retry
+
+		rows, err := tx.Query(ctx, `SELECT t.sector_root, t.id FROM sector_trash t
+			JOIN contract_sectors_map csm ON csm.id = t.contract_sectors_map_id
+			JOIN contracts c ON c.contract_id = csm.contract_id
+			WHERE csm.contract_id = $1 AND NOT EXISTS (
+				SELECT 1 FROM sectors s
+				WHERE s.sector_root = t.sector_root AND s.contract_sectors_map_id IS NULL AND s.host_id = c.host_id
+			)
+			ORDER BY t.id
+			LIMIT $2`, sqlHash256(contractID), limit)
+		if err != nil {
+			return err
 		}
-		trash[root] = id
-	}
-	return trash, rows.Err()
+		defer rows.Close()
+
+		for rows.Next() {
+			var root types.Hash256
+			var id int64
+			if err := rows.Scan((*sqlHash256)(&root), &id); err != nil {
+				return err
+			}
+			trash[root] = id
+		}
+		return rows.Err()
+	})
+	return trash, err
+}
+
+// DeleteSectorTrash deletes the given trash entries of the contract, except
+// roots unpinned on the contract's host.
+func (s *Store) DeleteSectorTrash(contractID types.FileContractID, ids []int64) error {
+	return s.transaction(func(ctx context.Context, tx *txn) error {
+		_, err := tx.Exec(ctx, `DELETE FROM sector_trash t
+			USING contract_sectors_map csm, contracts c
+			WHERE csm.id = t.contract_sectors_map_id AND c.contract_id = csm.contract_id
+				AND csm.contract_id = $1 AND t.id = ANY($2) AND NOT EXISTS (
+					SELECT 1 FROM sectors s
+					WHERE s.sector_root = t.sector_root AND s.contract_sectors_map_id IS NULL AND s.host_id = c.host_id
+				)`, sqlHash256(contractID), ids)
+		return err
+	})
 }
 
 // AddSectorTrash adds the roots that aren't pinned to the contract to its
@@ -1017,7 +948,7 @@ func (s *Store) AddSectorTrash(contractID types.FileContractID, roots []types.Ha
 			WHERE csm.contract_id = $1 AND NOT EXISTS (
 				SELECT 1 FROM sectors WHERE sector_root = root AND contract_sectors_map_id = csm.id
 			)
-			ON CONFLICT (contract_sectors_map_id, sector_root) DO UPDATE SET prune_pass = FALSE WHERE sector_trash.prune_pass`, sqlHash256(contractID), sqlRoots)
+			ON CONFLICT (contract_sectors_map_id, sector_root) DO UPDATE SET id = EXCLUDED.id`, sqlHash256(contractID), sqlRoots)
 		return err
 	})
 }
@@ -1045,18 +976,17 @@ func (s *Store) UpdatePruneBackfillEnd(contractID types.FileContractID, end uint
 	})
 }
 
-// ClassifyContractRoots returns the given roots that can be pruned and the
-// ones that are unpinned on the contract's host.
-func (s *Store) ClassifyContractRoots(contractID types.FileContractID, roots []types.Hash256) (prunable, unpinned []types.Hash256, err error) {
+// PrunableContractRoots diffs the given roots with the roots in the database
+// and returns the roots that can be pruned.
+func (s *Store) PrunableContractRoots(contractID types.FileContractID, roots []types.Hash256) ([]types.Hash256, error) {
 	var sqlRoots []sqlHash256
 	for _, root := range roots {
 		sqlRoots = append(sqlRoots, sqlHash256(root))
 	}
 
+	prunable := make([]types.Hash256, 0, len(roots))
 	if err := s.transaction(func(ctx context.Context, tx *txn) error {
-		// reuse same slices if transaction retries
-		prunable = prunable[:0]
-		unpinned = unpinned[:0]
+		prunable = prunable[:0] // reuse same slice if transaction retries
 
 		var wantedHostID, wantedCSMID int64
 		err := tx.QueryRow(ctx, `
@@ -1074,7 +1004,7 @@ func (s *Store) ClassifyContractRoots(contractID types.FileContractID, roots []t
 		// filter in Go so the planner can only use the sector_root index
 		rows, err := tx.Query(ctx, `SELECT sector_root, contract_sectors_map_id, host_id FROM sectors WHERE sector_root = ANY($1)`, sqlRoots)
 		if err != nil {
-			return fmt.Errorf("failed to fetch contract roots: %w", err)
+			return fmt.Errorf("failed to fetch prunable contract roots: %w", err)
 		}
 		defer rows.Close()
 
@@ -1087,9 +1017,6 @@ func (s *Store) ClassifyContractRoots(contractID types.FileContractID, roots []t
 			}
 			pinnedToContract := csmID != nil && *csmID == wantedCSMID
 			unpinnedOnHost := csmID == nil && hostID != nil && *hostID == wantedHostID
-			if unpinnedOnHost {
-				unpinned = append(unpinned, types.Hash256(root))
-			}
 			if pinnedToContract || unpinnedOnHost {
 				lookup[root] = struct{}{}
 			}
@@ -1105,10 +1032,10 @@ func (s *Store) ClassifyContractRoots(contractID types.FileContractID, roots []t
 		}
 		return nil
 	}); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
-	return prunable, unpinned, nil
+	return prunable, nil
 }
 
 func (tx *updateTx) UpdateContractElements(fces ...types.V2FileContractElement) error {

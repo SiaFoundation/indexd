@@ -50,15 +50,15 @@ func (s *concurrentPruningStore) ContractsForPruning(hk types.PublicKey) ([]type
 }
 
 // checkedRootsStore wraps a testStore and records the roots passed to
-// ClassifyContractRoots.
+// PrunableContractRoots.
 type checkedRootsStore struct {
 	testStore
 	checked []types.Hash256
 }
 
-func (s *checkedRootsStore) ClassifyContractRoots(contractID types.FileContractID, roots []types.Hash256) (prunable, unpinned []types.Hash256, err error) {
+func (s *checkedRootsStore) PrunableContractRoots(contractID types.FileContractID, roots []types.Hash256) ([]types.Hash256, error) {
 	s.checked = append(s.checked, roots...)
-	return s.testStore.ClassifyContractRoots(contractID, roots)
+	return s.testStore.PrunableContractRoots(contractID, roots)
 }
 
 func TestPerformContractPruningOnHost(t *testing.T) {
@@ -449,7 +449,7 @@ func TestPruneContractRevisedBetweenBatches(t *testing.T) {
 	// host has r1-r7, only r1 and r4 are pinned and the rest is trashed
 	store.addPinnedSectors(t, hk, fcid, []types.Hash256{r1, r4})
 	store.addTrashedSectors(t, hk, fcid, []types.Hash256{r2, r3, r5, r6, r7})
-	_, trash, err := store.ContractSectorTrash(fcid, 100)
+	trash, err := store.ContractSectorTrash(fcid, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,7 +477,7 @@ func TestPruneContractRevisedBetweenBatches(t *testing.T) {
 	}
 
 	// the tail batch frees r5, r6 and r7
-	if n, next, _, err := cm.PruneContractBatch(context.Background(), fcid, math.MaxUint64, trash); err != nil {
+	if n, next, err := cm.PruneContractBatch(context.Background(), fcid, math.MaxUint64, trash); err != nil {
 		t.Fatal(err)
 	} else if n != 3 || next != 4 {
 		t.Fatalf("expected 3 pruned and next end 4, got %d %d", n, next)
@@ -500,7 +500,7 @@ func TestPruneContractRevisedBetweenBatches(t *testing.T) {
 	assertFilesize(7)
 
 	// r3 is pinned again, so only r2 is freed
-	if n, next, _, err := cm.PruneContractBatch(context.Background(), fcid, 4, trash); err != nil {
+	if n, next, err := cm.PruneContractBatch(context.Background(), fcid, 4, trash); err != nil {
 		t.Fatal(err)
 	} else if n != 1 || next != 1 {
 		t.Fatalf("expected 1 pruned and next end 1, got %d %d", n, next)
@@ -508,7 +508,7 @@ func TestPruneContractRevisedBetweenBatches(t *testing.T) {
 	assertFilesize(6)
 
 	// the last batch frees nothing and finishes the pass
-	if n, next, _, err := cm.PruneContractBatch(context.Background(), fcid, 1, trash); err != nil {
+	if n, next, err := cm.PruneContractBatch(context.Background(), fcid, 1, trash); err != nil {
 		t.Fatal(err)
 	} else if n != 0 || next != 0 {
 		t.Fatalf("expected 0 pruned and next end 0, got %d %d", n, next)
