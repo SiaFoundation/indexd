@@ -318,9 +318,15 @@ func (cm *ContractManager) pruneContractBatch(ctx context.Context, contractID ty
 	}
 
 	err = cm.rev.WithRevision(ctx, lc, func(rev rhp.ContractRevision) (rhp.ContractRevision, proto.Usage, error) {
-		// WithRevision may retry after a sync, the indices are only valid for
-		// the fetched roots
+		// the roots were fetched under the same lock, so this should never
+		// happen
 		if rev.Revision.FileMerkleRoot != fc.FileMerkleRoot || rev.Revision.Filesize != fc.Filesize {
+			cm.log.Error("contract roots changed during pruning",
+				zap.Stringer("contractID", contractID),
+				zap.Stringer("expectedRoot", fc.FileMerkleRoot),
+				zap.Stringer("actualRoot", rev.Revision.FileMerkleRoot),
+				zap.Uint64("expectedFilesize", fc.Filesize),
+				zap.Uint64("actualFilesize", rev.Revision.Filesize))
 			return rhp.ContractRevision{}, proto.Usage{}, errors.New("contract roots changed during pruning")
 		}
 		res, err := cm.client.FreeSectors(ctx, cm.signer, cm.chain, rev, indices)
