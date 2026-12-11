@@ -550,11 +550,8 @@ func TestMarkSlabUnrecoverable(t *testing.T) {
 		t.Fatal("the pin waited for the uncommitted mark")
 	}
 
-	store.publishEvents(t)
-	stale, err := store.ListObjects(account, cursors.personal, 10)
-	if err != nil {
-		t.Fatal(err)
-	} else if len(stale) != 1 {
+	stale := store.listEvents(t, account, cursors.personal)
+	if len(stale) != 1 {
 		t.Fatal("unexpected", len(stale))
 	} else if stale[0].Key != objectB.ID() || stale[0].Unrecoverable {
 		t.Fatal("unexpected", stale[0].Key, stale[0].Unrecoverable)
@@ -565,10 +562,7 @@ func TestMarkSlabUnrecoverable(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.drainSlabEvents(t)
-	store.publishEvents(t)
-	if events, err := store.ListObjects(account, consumed, 10); err != nil {
-		t.Fatal(err)
-	} else if len(events) != 1 {
+	if events := store.listEvents(t, account, consumed); len(events) != 1 {
 		t.Fatal("unexpected", len(events))
 	} else if events[0].Key != objectB.ID() || !events[0].Unrecoverable {
 		t.Fatal("unexpected", events[0].Key, events[0].Unrecoverable)

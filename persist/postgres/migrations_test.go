@@ -611,18 +611,13 @@ func TestMigrationQueuesMarkedSlabs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := store.RepublishPendingSlabEvents(); err != nil {
-		t.Fatal(err)
-	}
+	store.drainSlabEvents(t)
 	assertPending("marked", false)
-	store.publishEvents(t)
 
 	account := proto.Account(sha256.Sum256([]byte("account")))
 	space := types.PublicKey(sha256.Sum256([]byte("space")))
 	affected := types.Hash256(sha256.Sum256([]byte("affected")))
-	if events, err := store.ListObjects(account, slabs.Cursor{After: personal, Key: affected}, 10); err != nil {
-		t.Fatal(err)
-	} else if len(events) != 1 {
+	if events := store.listEvents(t, account, slabs.Cursor{After: personal, Key: affected}); len(events) != 1 {
 		t.Fatal("objects: unexpected", len(events))
 	} else if events[0].Key != affected || !events[0].Unrecoverable {
 		t.Fatal("objects: unexpected", events[0].Key, events[0].Unrecoverable)
