@@ -978,7 +978,7 @@ func TestSpaceObjectEvents(t *testing.T) {
 		t.Fatalf("unexpected repin: %+v, %v", page, err)
 	}
 	cursor = slabs.Cursor{After: page[0].UpdatedAt, Key: page[0].Key}
-	if err := store.BlockObject(first.ID(), "test"); err != nil {
+	if err := store.BlockObject(first.ID(), "test", nil); err != nil {
 		t.Fatal(err)
 	}
 	if events, err := store.ListSpaceObjects(owner, key, slabs.Cursor{}, 10); err != nil || len(events) != 1 || events[0].Key != second.ID() {

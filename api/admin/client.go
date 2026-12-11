@@ -374,10 +374,8 @@ func (c *Client) ObjectsBlocklist(ctx context.Context, opts ...api.URLQueryParam
 }
 
 // ObjectBlocklistAdd adds the given object key to the blocklist.
-func (c *Client) ObjectBlocklistAdd(ctx context.Context, objectKey types.Hash256, reason string) (err error) {
-	err = c.c.PUT(ctx, fmt.Sprintf("/objects/blocklist/%s", objectKey), ObjectBlocklistRequest{
-		Reason: reason,
-	})
+func (c *Client) ObjectBlocklistAdd(ctx context.Context, objectKey types.Hash256, req ObjectBlocklistRequest) (err error) {
+	err = c.c.PUT(ctx, fmt.Sprintf("/objects/blocklist/%s", objectKey), req)
 	return
 }
 

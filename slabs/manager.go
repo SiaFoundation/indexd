@@ -142,14 +142,14 @@ type (
 		DeleteObject(account proto.Account, objectKey types.Hash256) error
 		PinObject(account proto.Account, obj PinObjectRequest) error
 		ListObjects(account proto.Account, cursor Cursor, limit int) ([]ObjectEvent, error)
-		ListObjectsWithoutSlabs(account proto.Account, cursor Cursor, limit int) ([]ObjectEventWithoutSlabs, error)
+		ListObjectsWithoutSlabs(account proto.Account, cursor Cursor, limit int, opts ...ListObjectsOpt) ([]ObjectEventWithoutSlabs, error)
 		ObjectSlabs(account proto.Account, key types.Hash256, cursor int64, limit int) ([]SlabSlice, error)
 		ObjectStats() (ObjectStats, error)
 		PublishObjectEvents() error
 		SharedObject(key types.Hash256) (SharedObject, error)
 
 		// Blocklist methods
-		BlockObject(objectKey types.Hash256, reason string) error
+		BlockObject(objectKey types.Hash256, reason string, preserveUntil *time.Time) error
 		UnblockObject(objectKey types.Hash256) error
 		BlockedObject(objectKey types.Hash256) (BlockedObject, error)
 		BlockedObjects(offset, limit int) ([]BlockedObject, error)

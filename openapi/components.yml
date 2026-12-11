@@ -913,6 +913,9 @@ components:
         deleted:
           type: boolean
           description: Whether the object was deleted or not
+        blocked:
+          type: boolean
+          description: Whether the object is on the blocklist. Blocked objects are only listed with `includeblocked=true`. A blocked object's slab slices cannot be fetched, but it can be deleted unless it is under a preservation hold.
         updatedAt:
           type: string
           format: date-time
@@ -937,6 +940,12 @@ components:
           type: string
           format: date-time
           description: When the object was blocked
+        preserveUntil:
+          type: string
+          format: date-time
+          description: >
+            End of the object's preservation hold. Until then, accounts that
+            pinned the object can not delete it. Omitted if there is no hold.
 
     ObjectAccount:
       type: object

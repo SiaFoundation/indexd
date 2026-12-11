@@ -99,7 +99,7 @@ func (s *Store) ListObjects(account proto.Account, cursor slabs.Cursor, limit in
 			return err
 		}
 
-		page, eventByID, err := listObjectEvents(ctx, tx, accountID, cursor, limit)
+		page, eventByID, err := listObjectEvents(ctx, tx, accountID, cursor, limit, false)
 		if err != nil {
 			return err
 		}
@@ -137,14 +137,19 @@ func (s *Store) ListObjects(account proto.Account, cursor slabs.Cursor, limit in
 
 // ListObjectsWithoutSlabs lists object events without their slabs, which are
 // paginated separately with ObjectSlabs.
-func (s *Store) ListObjectsWithoutSlabs(account proto.Account, cursor slabs.Cursor, limit int) (events []slabs.ObjectEventWithoutSlabs, err error) {
+func (s *Store) ListObjectsWithoutSlabs(account proto.Account, cursor slabs.Cursor, limit int, opts ...slabs.ListObjectsOpt) (events []slabs.ObjectEventWithoutSlabs, err error) {
+	var listOpts slabs.ListObjectsOptions
+	for _, opt := range opts {
+		opt(&listOpts)
+	}
+
 	err = s.transaction(func(ctx context.Context, tx *txn) error {
 		accountID, _, err := accountID(ctx, tx, account)
 		if err != nil {
 			return err
 		}
 
-		events, _, err = listObjectEvents(ctx, tx, accountID, cursor, limit)
+		events, _, err = listObjectEvents(ctx, tx, accountID, cursor, limit, listOpts.IncludeBlocked)
 		return err
 	})
 	return
@@ -152,17 +157,19 @@ func (s *Store) ListObjectsWithoutSlabs(account proto.Account, cursor slabs.Curs
 
 // listObjectEvents returns the page of object events selected by the cursor
 // and the index of each non-deleted event's object keyed by its database ID,
-// so the objects' slabs can be loaded separately.
-func listObjectEvents(ctx context.Context, tx *txn, accountID int64, cursor slabs.Cursor, limit int) (events []slabs.ObjectEventWithoutSlabs, eventByID map[int64]int, err error) {
+// so the objects' slabs can be loaded separately. Blocked objects are omitted
+// unless includeBlocked is set.
+func listObjectEvents(ctx context.Context, tx *txn, accountID int64, cursor slabs.Cursor, limit int, includeBlocked bool) (events []slabs.ObjectEventWithoutSlabs, eventByID map[int64]int, err error) {
 	rows, err := tx.Query(ctx, `
-		SELECT object_key, was_deleted, updated_at
+		SELECT oe.object_key, oe.was_deleted, b.object_key IS NOT NULL AS blocked, oe.updated_at
 		FROM object_events oe
+		LEFT JOIN blocked_objects b ON b.object_key = oe.object_key
 		WHERE oe.account_id = $1
 		  AND (oe.updated_at, oe.object_key) > ($2, $3)
-		  AND NOT EXISTS (SELECT 1 FROM blocked_objects b WHERE b.object_key = oe.object_key)
+		  AND ($5::boolean OR b.object_key IS NULL)
 		ORDER BY oe.updated_at ASC, oe.object_key ASC
 		LIMIT $4
-	`, accountID, cursor.After, sqlHash256(cursor.Key), limit)
+	`, accountID, cursor.After, sqlHash256(cursor.Key), limit, includeBlocked)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to query object events: %w", err)
 	}
@@ -284,69 +291,87 @@ func listObjectSlabs(ctx context.Context, tx *txn, objectID, cursor int64, limit
 // DeleteObject deletes the object with the given key for the given account.
 // Slabs that were referenced by the object and are no longer referenced by any
 // of the account's objects are unpinned and queued for deletion by
-// PruneDeletedSlabs.
+// PruneDeletedSlabs. An object under a preservation hold is not deleted and
+// slabs.ErrObjectHeld is returned.
 func (s *Store) DeleteObject(account proto.Account, objectKey types.Hash256) error {
 	return s.transaction(func(ctx context.Context, tx *txn) error {
-		accountID, _, err := accountID(ctx, tx, account)
-		if err != nil {
+		return s.deleteObject(ctx, tx, account, objectKey, false)
+	})
+}
+
+// deleteObject deletes the account's object. Held objects return
+// slabs.ErrObjectHeld unless ignoreHold is set.
+func (s *Store) deleteObject(ctx context.Context, tx *txn, account proto.Account, objectKey types.Hash256, ignoreHold bool) error {
+	accountID, _, err := accountID(ctx, tx, account)
+	if err != nil {
+		return err
+	} else if ignoreHold {
+		if err := resumePruning(ctx, tx, accountID); err != nil {
 			return err
 		}
+	}
 
-		var objectID int64
-		err = tx.QueryRow(ctx, `SELECT id FROM objects WHERE object_key = $1 AND account_id = $2 FOR UPDATE`, sqlHash256(objectKey), accountID).Scan(&objectID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return slabs.ErrObjectNotFound
-		} else if err != nil {
-			return fmt.Errorf("failed to get object id: %w", err)
-		}
+	var objectID int64
+	err = tx.QueryRow(ctx, `SELECT id FROM objects WHERE object_key = $1 AND account_id = $2 FOR UPDATE`, sqlHash256(objectKey), accountID).Scan(&objectID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return slabs.ErrObjectNotFound
+	} else if err != nil {
+		return fmt.Errorf("failed to get object id: %w", err)
+	}
+	held, err := objectHeld(ctx, tx, objectKey)
+	if err != nil {
+		return err
+	} else if held && !ignoreHold {
+		return slabs.ErrObjectHeld
+	}
 
-		// delete the object's slab references, remembering the slabs so the
-		// now unreferenced ones can be unpinned after the object is deleted
-		rows, err := tx.Query(ctx, `WITH deleted AS (
+	// delete the object's slab references, remembering the slabs so the
+	// now unreferenced ones can be unpinned after the object is deleted
+	rows, err := tx.Query(ctx, `WITH deleted AS (
 	DELETE FROM object_slabs WHERE object_id = $1 RETURNING slab_digest
 )
 SELECT DISTINCT s.id FROM slabs s
 INNER JOIN deleted d ON (d.slab_digest = s.digest)`, objectID)
-		if err != nil {
-			return fmt.Errorf("failed to delete object slabs: %w", err)
-		}
-		objectSlabIDs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-		if err != nil {
-			return fmt.Errorf("failed to collect object slab ids: %w", err)
-		}
+	if err != nil {
+		return fmt.Errorf("failed to delete object slabs: %w", err)
+	}
+	objectSlabIDs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return fmt.Errorf("failed to collect object slab ids: %w", err)
+	}
 
-		_, err = tx.Exec(ctx, `DELETE FROM objects WHERE id = $1`, objectID)
-		if err != nil {
-			return fmt.Errorf("failed to delete object: %w", err)
-		}
-		_, err = tx.Exec(ctx, `
+	_, err = tx.Exec(ctx, `DELETE FROM objects WHERE id = $1`, objectID)
+	if err != nil {
+		return fmt.Errorf("failed to delete object: %w", err)
+	}
+	_, err = tx.Exec(ctx, `
                        UPDATE object_events SET was_deleted = TRUE, updated_at = NULL
                        WHERE account_id = $1 AND object_key = $2`,
-			accountID, sqlHash256(objectKey))
-		if err != nil {
-			return fmt.Errorf("failed to update object events: %w", err)
-		}
+		accountID, sqlHash256(objectKey))
+	if err != nil {
+		return fmt.Errorf("failed to update object events: %w", err)
+	}
 
-		// unpin the object's slabs that are no longer referenced by any of
-		// the account's objects; the locking inside serializes concurrent
-		// deletions of objects sharing a slab, which could otherwise each
-		// still see the other's object and leave the shared slab pinned
-		// forever
-		return s.unpinUnreferencedSlabs(ctx, tx, accountID, objectSlabIDs, nil)
-	})
+	// unpin the object's slabs that are no longer referenced by any of
+	// the account's objects; the locking inside serializes concurrent
+	// deletions of objects sharing a slab, which could otherwise each
+	// still see the other's object and leave the shared slab pinned
+	// forever
+	return s.unpinUnreferencedSlabs(ctx, tx, accountID, objectSlabIDs, nil)
 }
 
 // DeleteSlabObject administratively deletes a personal or space object returned
-// by ObjectsForSlab, including objects belonging to deleted accounts.
+// by ObjectsForSlab, including objects belonging to deleted accounts and objects
+// under a preservation hold.
 func (s *Store) DeleteSlabObject(obj slabs.SlabObject) error {
-	if obj.SpaceKey == (types.PublicKey{}) {
-		if err := s.DeleteObject(obj.Account, obj.ObjectID); errors.Is(err, accounts.ErrNotFound) {
-			return slabs.ErrObjectNotFound
-		} else {
-			return err
-		}
-	}
 	return s.transaction(func(ctx context.Context, tx *txn) error {
+		if obj.SpaceKey == (types.PublicKey{}) {
+			if err := s.deleteObject(ctx, tx, obj.Account, obj.ObjectID, true); errors.Is(err, accounts.ErrNotFound) {
+				return slabs.ErrObjectNotFound
+			} else {
+				return err
+			}
+		}
 		var id, ownerID int64
 		err := tx.QueryRow(ctx, `SELECT id, owner_account_id FROM spaces WHERE space_key = $1 FOR UPDATE`, sqlPublicKey(obj.SpaceKey)).Scan(&id, &ownerID)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -354,7 +379,7 @@ func (s *Store) DeleteSlabObject(obj slabs.SlabObject) error {
 		} else if err != nil {
 			return err
 		}
-		return s.deleteSpaceObject(ctx, tx, id, ownerID, obj.ObjectID)
+		return s.deleteSpaceObject(ctx, tx, id, ownerID, obj.ObjectID, true)
 	})
 }
 
@@ -669,7 +694,7 @@ func scanObject(row pgx.CollectableRow) (obj dbObject, err error) {
 }
 
 func scanObjectEvent(row pgx.CollectableRow) (event slabs.ObjectEventWithoutSlabs, _ error) {
-	err := row.Scan((*sqlHash256)(&event.Key), &event.Deleted, &event.UpdatedAt)
+	err := row.Scan((*sqlHash256)(&event.Key), &event.Deleted, &event.Blocked, &event.UpdatedAt)
 	return event, err
 }
 

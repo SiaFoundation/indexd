@@ -128,7 +128,7 @@ func (c *Client) ListSpaceObjects(ctx context.Context, appKey types.PrivateKey, 
 }
 
 // ListSpaceObjectsWithoutSlabs lists published changes without slab slices.
-func (c *Client) ListSpaceObjectsWithoutSlabs(ctx context.Context, appKey types.PrivateKey, key types.PublicKey, cursor slabs.Cursor, limit int) (events []slabs.ObjectEventWithoutSlabs, err error) {
-	err = c.signedRequest(ctx, appKey, http.MethodGet, listObjectsRoute(fmt.Sprintf("/spaces/%s/objects", key), cursor, limit, false), nil, &events)
+func (c *Client) ListSpaceObjectsWithoutSlabs(ctx context.Context, appKey types.PrivateKey, key types.PublicKey, cursor slabs.Cursor, limit int, opts ...api.URLQueryParameterOption) (events []slabs.ObjectEventWithoutSlabs, err error) {
+	err = c.signedRequest(ctx, appKey, http.MethodGet, listObjectsRoute(fmt.Sprintf("/spaces/%s/objects", key), cursor, limit, false, opts...), nil, &events)
 	return
 }
