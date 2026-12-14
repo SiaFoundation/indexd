@@ -204,7 +204,7 @@ WHERE s.digest = $1 AND acc.public_key = $2`, sqlHash256(slabID), sqlPublicKey(a
 			return fmt.Errorf("failed to get slab %q: %w", slabID, err)
 		}
 
-		rows, err := tx.Query(ctx, `SELECT ss.slab_id, s.sector_root, h.public_key
+		rows, err := tx.Query(ctx, `SELECT s.sector_root, h.public_key
 FROM slab_sectors ss
 INNER JOIN sectors s ON (s.id = ss.sector_id)
 LEFT JOIN hosts h ON (h.id = s.host_id)
@@ -215,8 +215,8 @@ ORDER BY ss.slab_index ASC`, dbID)
 		}
 
 		return forEachRow(rows, func(row pgx.CollectableRow) error {
-			_, sector, err := scanSlabSector(row)
-			if err != nil {
+			var sector slabs.PinnedSector
+			if err := row.Scan((*sqlHash256)(&sector.Root), asNullable((*sqlPublicKey)(&sector.HostKey))); err != nil {
 				return fmt.Errorf("failed to scan sector: %w", err)
 			}
 			slab.Sectors = append(slab.Sectors, sector)
