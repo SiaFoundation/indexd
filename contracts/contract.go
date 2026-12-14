@@ -290,11 +290,9 @@ func maxRenewableContractSize(hostSettings proto.HostSettings, period uint64) ui
 	maxSectors := maxCollateral.Div(sectorCollateral)
 	maxSize := uint64(maxContractSize)
 	if maxSectorsSize, overflow := maxSectors.Mul64WithOverflow(proto.SectorSize); !overflow && maxSectorsSize.Big().IsUint64() {
-		maxSize = min(maxSize, maxSectorsSize.Big().Uint64())
+		// 20% safety margin on the collateral-based limit
+		maxSize = min(maxSize, maxSectorsSize.Big().Uint64()/10*8)
 	}
-
-	// 20% safety margin
-	maxSize = maxSize * 8 / 10
 
 	// round down to a multiple of the sector size
 	maxSize = (maxSize / proto.SectorSize) * proto.SectorSize

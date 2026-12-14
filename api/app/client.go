@@ -183,12 +183,15 @@ func (c *Client) signedRequest(ctx context.Context, appKey types.PrivateKey, met
 }
 
 // listObjectsRoute builds the GET route for the base and cursor.
-func listObjectsRoute(base string, cursor slabs.Cursor, limit int, includeSlabs bool) string {
+func listObjectsRoute(base string, cursor slabs.Cursor, limit int, includeSlabs bool, opts ...api.URLQueryParameterOption) string {
 	values := url.Values{}
 	values.Set("limit", fmt.Sprint(limit))
 	values.Set("after", cursor.After.Format(time.RFC3339Nano))
 	values.Set("key", cursor.Key.String())
 	values.Set("includeslabs", fmt.Sprint(includeSlabs))
+	for _, opt := range opts {
+		opt(values)
+	}
 	return base + "?" + values.Encode()
 }
 
@@ -263,8 +266,8 @@ func (c *Client) ListObjects(ctx context.Context, appKey types.PrivateKey, curso
 
 // ListObjectsWithoutSlabs lists published object events after the cursor,
 // omitting each object's slab slices. Fetch the slices with ObjectSlabs.
-func (c *Client) ListObjectsWithoutSlabs(ctx context.Context, appKey types.PrivateKey, cursor slabs.Cursor, limit int) (resp []slabs.ObjectEventWithoutSlabs, err error) {
-	err = c.signedRequest(ctx, appKey, http.MethodGet, listObjectsRoute("/objects", cursor, limit, false), nil, &resp)
+func (c *Client) ListObjectsWithoutSlabs(ctx context.Context, appKey types.PrivateKey, cursor slabs.Cursor, limit int, opts ...api.URLQueryParameterOption) (resp []slabs.ObjectEventWithoutSlabs, err error) {
+	err = c.signedRequest(ctx, appKey, http.MethodGet, listObjectsRoute("/objects", cursor, limit, false, opts...), nil, &resp)
 	return
 }
 

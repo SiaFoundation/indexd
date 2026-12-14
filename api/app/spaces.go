@@ -35,7 +35,7 @@ type (
 		SpaceObject(account proto.Account, key types.PublicKey, objectKey types.Hash256) (slabs.SealedObject, error)
 		SpaceObjectSlabs(account proto.Account, key types.PublicKey, objectKey types.Hash256, cursor int64, limit int) ([]slabs.SlabSlice, error)
 		ListSpaceObjects(account proto.Account, key types.PublicKey, cursor slabs.Cursor, limit int) ([]slabs.ObjectEvent, error)
-		ListSpaceObjectsWithoutSlabs(account proto.Account, key types.PublicKey, cursor slabs.Cursor, limit int) ([]slabs.ObjectEventWithoutSlabs, error)
+		ListSpaceObjectsWithoutSlabs(account proto.Account, key types.PublicKey, cursor slabs.Cursor, limit int, opts ...slabs.ListObjectsOpt) ([]slabs.ObjectEventWithoutSlabs, error)
 	}
 
 	// UpdateSpaceRequest replaces the encrypted fields and their space-key signature.
@@ -76,7 +76,7 @@ func writeSpaceError(jc jape.Context, err error) bool {
 		status = http.StatusConflict
 	case errors.Is(err, accounts.ErrAccountStorageLimitExceeded), errors.Is(err, accounts.ErrAppKeyStorageLimitExceeded):
 		status = http.StatusRequestEntityTooLarge
-	case errors.Is(err, slabs.ErrObjectBlocked):
+	case errors.Is(err, slabs.ErrObjectBlocked), errors.Is(err, slabs.ErrObjectHeld):
 		status = http.StatusUnavailableForLegalReasons
 	}
 	jc.Error(err, status)
@@ -267,12 +267,15 @@ func (a *app) handleGETSpaceObjects(jc jape.Context, pk types.PublicKey) {
 		return
 	}
 	var cursor slabs.Cursor
-	includeSlabs := true
-	if jc.DecodeForm("key", &cursor.Key) != nil || jc.DecodeForm("after", &cursor.After) != nil || jc.DecodeForm("includeslabs", &includeSlabs) != nil {
+	if jc.DecodeForm("key", &cursor.Key) != nil || jc.DecodeForm("after", &cursor.After) != nil {
+		return
+	}
+	includeSlabs, opts, ok := decodeListObjectsForm(jc)
+	if !ok {
 		return
 	}
 	if !includeSlabs {
-		events, err := a.spaces.ListSpaceObjectsWithoutSlabs(proto.Account(pk), key, cursor, limit)
+		events, err := a.spaces.ListSpaceObjectsWithoutSlabs(proto.Account(pk), key, cursor, limit, opts...)
 		if writeSpaceError(jc, err) {
 			return
 		}

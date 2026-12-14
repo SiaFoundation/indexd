@@ -1574,6 +1574,130 @@ func BenchmarkAccountReady(b *testing.B) {
 	})
 }
 
+func TestPruneAccountPreservationHold(t *testing.T) {
+	store := initPostgres(t, zap.NewNop())
+	hk := store.addTestHost(t)
+	store.addTestContract(t, hk)
+
+	acc1 := proto.Account(types.GeneratePrivateKey().PublicKey())
+	acc2 := proto.Account(types.GeneratePrivateKey().PublicKey())
+	store.addTestAccount(t, types.PublicKey(acc1))
+	store.addTestAccount(t, types.PublicKey(acc2))
+
+	heldObj := store.pinTestObject(t, acc1, hk)
+	unheldObj := store.pinTestObject(t, acc1, hk)
+	spaceKey := store.addTestSpace(t, acc1).PublicKey()
+	heldSpaceObj := store.pinTestObject(t, acc1, hk)
+	unheldSpaceObj := store.pinTestObject(t, acc1, hk)
+	for _, obj := range []slabs.SealedObject{heldSpaceObj, unheldSpaceObj} {
+		if err := store.PinSpaceObject(acc1, spaceKey, obj.PinRequest()); err != nil {
+			t.Fatal(err)
+		} else if err := store.DeleteObject(acc1, obj.ID()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	otherObj := store.pinTestObject(t, acc2, hk)
+
+	// a blocked object without a hold is pruned as usual
+	preserveUntil := time.Now().Add(time.Hour)
+	if err := store.BlockObject(unheldObj.ID(), "dmca", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []types.Hash256{heldObj.ID(), heldSpaceObj.ID()} {
+		if err := store.BlockObject(key, "csam", &preserveUntil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// soft delete acc1 first so it is pruned first
+	if err := store.DeleteAccount(acc1); err != nil {
+		t.Fatal(err)
+	} else if err := store.DeleteAccount(acc2); err != nil {
+		t.Fatal(err)
+	}
+
+	pruneAll := func() {
+		t.Helper()
+		for range 100 {
+			if err := store.PruneAccounts(1); errors.Is(err, accounts.ErrNotFound) {
+				return
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Fatal("pruning did not finish")
+	}
+	assertCounts := func(counts map[string]int) {
+		t.Helper()
+		for table, want := range counts {
+			var got int
+			if err := store.pool.QueryRow(t.Context(), `SELECT COUNT(*) FROM `+table).Scan(&got); err != nil {
+				t.Fatal(err)
+			} else if got != want {
+				t.Fatalf("expected %d %s, got %d", want, table, got)
+			}
+		}
+	}
+	assertAccountExists := func(acc proto.Account, want bool) {
+		t.Helper()
+		var exists bool
+		if err := store.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM accounts WHERE public_key = $1)`, sqlPublicKey(acc)).Scan(&exists); err != nil {
+			t.Fatal(err)
+		} else if exists != want {
+			t.Fatalf("expected account %v to exist: %t, got %t", acc, want, exists)
+		}
+	}
+	assertQueued := func(obj slabs.SealedObject, want bool) {
+		t.Helper()
+		var queued bool
+		if err := store.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM slab_deletion_queue q JOIN slabs s ON s.id = q.slab_id WHERE s.digest = $1)`, sqlHash256(obj.Slabs[0].Digest())).Scan(&queued); err != nil {
+			t.Fatal(err)
+		} else if queued != want {
+			t.Fatalf("expected object %v slab queued for deletion: %t, got %t", obj.ID(), want, queued)
+		}
+	}
+
+	// held objects are kept without stalling pruning of acc2
+	pruneAll()
+	assertAccountExists(acc1, true)
+	assertAccountExists(acc2, false)
+	assertCounts(map[string]int{"objects": 1, "space_objects": 1, "spaces": 1, "space_slabs": 1, "account_slabs": 2})
+	assertQueued(heldObj, false)
+	assertQueued(heldSpaceObj, false)
+	assertQueued(unheldObj, true)
+	assertQueued(unheldSpaceObj, true)
+	assertQueued(otherObj, true)
+	store.pruneAllDeletedSlabs(t)
+	assertCounts(map[string]int{"slabs": 2})
+
+	// the account's connect key stays in use while the account is kept
+	var connectKey string
+	if err := store.pool.QueryRow(t.Context(), `SELECT ack.app_key FROM app_connect_keys ack JOIN accounts a ON a.connect_key_id = ack.id WHERE a.public_key = $1`, sqlPublicKey(acc1)).Scan(&connectKey); err != nil {
+		t.Fatal(err)
+	} else if err := store.DeleteAppConnectKey(connectKey); !errors.Is(err, accounts.ErrKeyInUse) {
+		t.Fatalf("expected %v, got %v", accounts.ErrKeyInUse, err)
+	}
+
+	// unblocking the space object lets pruning remove it and its space
+	if err := store.UnblockObject(heldSpaceObj.ID()); err != nil {
+		t.Fatal(err)
+	}
+	pruneAll()
+	assertAccountExists(acc1, true)
+	assertCounts(map[string]int{"objects": 1, "space_objects": 0, "spaces": 0, "account_slabs": 1})
+	assertQueued(heldSpaceObj, true)
+	assertQueued(heldObj, false)
+
+	// once the hold expires the account is hard deleted
+	store.expirePreservationHold(t, heldObj.ID())
+	pruneAll()
+	assertAccountExists(acc1, false)
+	assertQueued(heldObj, true)
+	assertCounts(map[string]int{"objects": 0, "account_slabs": 0})
+	store.pruneAllDeletedSlabs(t)
+	assertCounts(map[string]int{"slabs": 0})
+}
+
 func TestPruneAccountSpaceObjects(t *testing.T) {
 	store := initPostgres(t, zap.NewNop())
 	hk := store.addTestHost(t)

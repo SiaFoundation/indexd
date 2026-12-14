@@ -556,7 +556,7 @@ func TestMigrationCarriesOverUnrecoverableSlabs(t *testing.T) {
 // the objects already on an unrecoverable slab.
 func TestMigrationQueuesMarkedSlabs(t *testing.T) {
 	ctx := context.Background()
-	const previousVersion = 32 // last schema without the republish queue
+	const previousVersion = 34 // last schema without the republish queue
 	store := initV1Database(t, connectionInfoFromEnv(), "", func(pool *pgxpool.Pool) {
 		old := &Store{pool: pool, log: zaptest.NewLogger(t)}
 		if err := old.upgradeDatabase(1, previousVersion); err != nil {

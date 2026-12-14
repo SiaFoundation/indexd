@@ -11,23 +11,29 @@ import (
 var (
 	// ErrObjectBlocked is returned when an object is on the blocklist.
 	ErrObjectBlocked = errors.New("object is unavailable for legal reasons")
+	// ErrObjectHeld is returned when deleting an object under a preservation hold.
+	ErrObjectHeld = errors.New("object is under a preservation hold")
 	// ErrObjectNotBlocked is returned when fetching an object that is not on
 	// the blocklist.
 	ErrObjectNotBlocked = errors.New("object is not blocked")
 )
 
-// A BlockedObject is an object key on the blocklist.
+// A BlockedObject is an object key on the blocklist. PreserveUntil is the end
+// of the object's preservation hold, if it has one.
 type BlockedObject struct {
-	Key       types.Hash256 `json:"key"`
-	Reason    string        `json:"reason"`
-	CreatedAt time.Time     `json:"createdAt"`
+	Key           types.Hash256 `json:"key"`
+	Reason        string        `json:"reason"`
+	CreatedAt     time.Time     `json:"createdAt"`
+	PreserveUntil *time.Time    `json:"preserveUntil,omitempty"`
 }
 
 // BlockObject adds the given object key to the blocklist with the given reason.
 // If the key is already blocked its reason is updated. The key does not need to
-// reference an existing object.
-func (m *SlabManager) BlockObject(ctx context.Context, objectKey types.Hash256, reason string) error {
-	return m.store.BlockObject(objectKey, reason)
+// reference an existing object. A non-nil preserveUntil places a preservation
+// hold on the object until that time. Blocking an already blocked key keeps the
+// later of the existing and new holds.
+func (m *SlabManager) BlockObject(ctx context.Context, objectKey types.Hash256, reason string, preserveUntil *time.Time) error {
+	return m.store.BlockObject(objectKey, reason, preserveUntil)
 }
 
 // UnblockObject removes an object key from the blocklist. Unblocking a key that

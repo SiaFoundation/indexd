@@ -105,12 +105,15 @@ func (cm *ContractManager) renewContract(ctx context.Context, contract Contract,
 		var res rhp.RPCRenewContractResult
 		err = cm.rev.WithRevision(renewCtx, lc, func(rev rhp.ContractRevision) (rhp.ContractRevision, proto.Usage, error) {
 			cappedCollateral := collateral
-			estimatedRenewal, _ := proto.RenewContract(rev.Revision, settings.Prices, settings.WalletAddress, proto.RPCRenewContractParams{
+			estimatedRenewal, _, err := proto.RenewContract(rev.Revision, settings.Prices, settings.WalletAddress, proto.RPCRenewContractParams{
 				Allowance:   allowance,
 				Collateral:  cappedCollateral,
 				ContractID:  contract.ID,
 				ProofHeight: proofHeight,
 			})
+			if err != nil {
+				return rhp.ContractRevision{}, proto.Usage{}, fmt.Errorf("failed to prepare renewal: %w", err)
+			}
 			if estimatedRenewal.NewContract.TotalCollateral.Cmp(settings.MaxCollateral) > 0 {
 				capped, underflow := settings.MaxCollateral.SubWithUnderflow(estimatedRenewal.NewContract.RiskedCollateral())
 				if underflow {
@@ -119,7 +122,6 @@ func (cm *ContractManager) renewContract(ctx context.Context, contract Contract,
 				cappedCollateral = capped
 			}
 
-			var err error
 			res, err = cm.client.RenewContract(renewCtx, cm.chain, cm.signer, client.RenewContractParams{
 				Prices:      settings.Prices,
 				Contract:    rev,

@@ -36,13 +36,13 @@ func TestMaxRenewableContractSize(t *testing.T) {
 			name:          "max contract size limited",
 			maxCollateral: types.MaxCurrency, // extremely high collateral
 			collateral:    types.NewCurrency64(1),
-			expected:      maxContractSize * 8 / 10, // limited by maxContractSize with 20% safety margin
+			expected:      maxContractSize, // no safety margin on the hard cap
 		},
 		{
 			name:          "zero collateral",
 			maxCollateral: types.Siacoins(1000),
-			collateral:    types.ZeroCurrency,       // zero collateral per sector
-			expected:      maxContractSize * 8 / 10, // should use maxContractSize with safety margin
+			collateral:    types.ZeroCurrency, // zero collateral per sector
+			expected:      maxContractSize,
 		},
 	}
 

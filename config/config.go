@@ -82,6 +82,13 @@ type (
 		Format  string          `yaml:"format"`
 		// Path is the path of the log file.
 		Path string `yaml:"path"`
+
+		// MaxSize is the size in MB at which the log file is rotated.
+		// 0 disables rotation.
+		MaxSize    int  `yaml:"maxSize"`
+		MaxBackups int  `yaml:"maxBackups"` // 0 keeps all
+		MaxAge     int  `yaml:"maxAge"`     // days, 0 keeps forever
+		Compress   bool `yaml:"compress"`
 	}
 
 	// StdOutLog configures the standard output of the logger.

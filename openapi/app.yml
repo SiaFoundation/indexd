@@ -150,6 +150,13 @@ paths:
           schema:
             type: boolean
             default: true
+        - name: includeblocked
+          in: query
+          description: >-
+            Whether to include blocked objects, marked with `blocked`. Their slab slices cannot be fetched, but they can be deleted unless they are under a preservation hold. Requires `includeslabs=false`.
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           description: A list of object events
@@ -236,6 +243,8 @@ paths:
           description: Object deleted successfully
         "404":
           description: Object not found
+        "451":
+          description: The object is under a preservation hold
   /objects/{key}/slabs:
     get:
       tags:
@@ -454,6 +463,8 @@ paths:
           description: Insufficient space permission
         "404":
           description: Space not found
+        "451":
+          description: The space contains an object under a preservation hold
   /account/spaces/invitations:
     get:
       tags:
@@ -801,6 +812,13 @@ paths:
           schema:
             type: boolean
             default: true
+        - name: includeblocked
+          in: query
+          description: >-
+            Whether to include blocked objects, marked with `blocked`. Their slab slices cannot be fetched, but they can be deleted unless they are under a preservation hold. Requires `includeslabs=false`.
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           description: A page of object events
@@ -928,6 +946,8 @@ paths:
           description: Insufficient space permission
         "404":
           description: Space or object not found
+        "451":
+          description: The object is under a preservation hold
   /spaces/{key}/objects/{objectkey}/slabs:
     parameters:
       - name: key

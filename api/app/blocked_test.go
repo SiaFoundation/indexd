@@ -2,11 +2,13 @@ package app_test
 
 import (
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	proto "go.sia.tech/core/rhp/v4"
+	"go.sia.tech/indexd/api/admin"
 	"go.sia.tech/indexd/client/v2"
 	"go.sia.tech/indexd/hosts"
 	"go.sia.tech/indexd/sharing"
@@ -18,7 +20,7 @@ import (
 
 // TestBlockedObjects blocks an object through the admin API and asserts it is
 // hidden from every listing and can not be fetched, pinned or shared until it
-// is unblocked.
+// is unblocked, and that a preservation hold stops it from being deleted.
 func TestBlockedObjects(t *testing.T) {
 	ctx := t.Context()
 
@@ -135,9 +137,25 @@ func TestBlockedObjects(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := adminClient.ObjectBlocklistAdd(ctx, blockedObj.ID(), "dmca-1"); err != nil {
+	// admins see the same slabs as the owner, blocked or not
+	before, err := appClient.ObjectSlabs(ctx, sk, blockedObj.ID(), 0, 100)
+	if err != nil {
 		t.Fatal(err)
 	}
+	assertAdminSlabs := func() {
+		t.Helper()
+		if got, err := adminClient.ObjectSlabs(ctx, blockedObj.ID()); err != nil {
+			t.Fatal(err)
+		} else if !reflect.DeepEqual(got.Slabs, before) {
+			t.Fatalf("expected slabs %+v, got %+v", before, got.Slabs)
+		}
+	}
+	assertAdminSlabs()
+
+	if err := adminClient.ObjectBlocklistAdd(ctx, blockedObj.ID(), admin.ObjectBlocklistRequest{Reason: "dmca-1"}); err != nil {
+		t.Fatal(err)
+	}
+	assertAdminSlabs()
 
 	// the blocked object is hidden everywhere it would be listed
 	assertVisible(1)
@@ -206,7 +224,7 @@ func TestBlockedObjects(t *testing.T) {
 
 	if entry, err := adminClient.ObjectBlocklistEntry(ctx, blockedObj.ID()); err != nil {
 		t.Fatal(err)
-	} else if entry.Key != blockedObj.ID() || entry.Reason != "dmca-1" {
+	} else if entry.Key != blockedObj.ID() || entry.Reason != "dmca-1" || entry.PreserveUntil != nil {
 		t.Fatalf("unexpected blocklist entry: %+v", entry)
 	}
 	if list, err := adminClient.ObjectsBlocklist(ctx); err != nil {
@@ -226,6 +244,10 @@ func TestBlockedObjects(t *testing.T) {
 		t.Fatalf("unexpected object accounts: %+v", objectAccounts)
 	}
 	if _, err := adminClient.ObjectAccounts(ctx, frand.Entropy256()); err == nil || !strings.Contains(err.Error(), slabs.ErrObjectNotFound.Error()) {
+		t.Fatalf("expected %v, got %v", slabs.ErrObjectNotFound, err)
+	}
+
+	if _, err := adminClient.ObjectSlabs(ctx, frand.Entropy256()); err == nil || !strings.Contains(err.Error(), slabs.ErrObjectNotFound.Error()) {
 		t.Fatalf("expected %v, got %v", slabs.ErrObjectNotFound, err)
 	}
 
@@ -255,5 +277,29 @@ func TestBlockedObjects(t *testing.T) {
 	// DELETE is idempotent, so unblocking an unblocked object is a no-op
 	if err := adminClient.ObjectBlocklistRemove(ctx, blockedObj.ID()); err != nil {
 		t.Fatalf("expected unblocking an unblocked object to be a no-op, got %v", err)
+	}
+
+	// a preservation hold stops deletion until the object is unblocked
+	preserveUntil := time.Now().Add(time.Hour).Truncate(time.Second)
+	if err := adminClient.ObjectBlocklistAdd(ctx, blockedObj.ID(), admin.ObjectBlocklistRequest{Reason: "csam-1", PreserveUntil: &preserveUntil}); err != nil {
+		t.Fatal(err)
+	} else if entry, err := adminClient.ObjectBlocklistEntry(ctx, blockedObj.ID()); err != nil {
+		t.Fatal(err)
+	} else if entry.PreserveUntil == nil || !entry.PreserveUntil.Equal(preserveUntil) {
+		t.Fatalf("expected hold until %v, got %+v", preserveUntil, entry)
+	} else if list, err := adminClient.ObjectsBlocklist(ctx); err != nil {
+		t.Fatal(err)
+	} else if len(list) != 1 || list[0].PreserveUntil == nil || !list[0].PreserveUntil.Equal(preserveUntil) {
+		t.Fatalf("unexpected blocklist: %+v", list)
+	}
+	if err := appClient.DeleteObject(ctx, sk, blockedObj.ID()); err == nil {
+		t.Fatal("expected error deleting a held object")
+	} else {
+		assertStatus(t, err, http.StatusUnavailableForLegalReasons)
+	}
+	if err := adminClient.ObjectBlocklistRemove(ctx, blockedObj.ID()); err != nil {
+		t.Fatal(err)
+	} else if err := appClient.DeleteObject(ctx, sk, blockedObj.ID()); err != nil {
+		t.Fatal(err)
 	}
 }

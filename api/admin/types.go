@@ -41,13 +41,20 @@ type (
 
 	// ObjectBlocklistRequest is the request body for the [PUT] /objects/blocklist/:objectkey endpoint.
 	ObjectBlocklistRequest struct {
-		Reason string `json:"reason"`
+		Reason        string     `json:"reason"`
+		PreserveUntil *time.Time `json:"preserveUntil,omitempty"`
 	}
 
 	// HostImportRequest is the request body for the [POST] /hosts endpoint.
 	HostImportRequest struct {
 		PublicKey types.PublicKey    `json:"publicKey"`
 		Addresses []chain.NetAddress `json:"addresses"`
+	}
+
+	// ObjectSlabsResponse is the response body for the [GET] /object/:objectkey/slabs
+	// endpoint.
+	ObjectSlabsResponse struct {
+		Slabs []slabs.SlabSlice `json:"slabs"`
 	}
 
 	// ObjectStatsResponse is the response body for the [GET] /stats/objects.

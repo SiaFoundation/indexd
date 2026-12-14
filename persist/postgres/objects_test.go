@@ -1472,10 +1472,61 @@ func TestObjectAccounts(t *testing.T) {
 	}
 
 	// blocked objects stay pinned, so their accounts are still returned
-	if err := store.BlockObject(obj1.ID(), "tos violation"); err != nil {
+	if err := store.BlockObject(obj1.ID(), "tos violation", nil); err != nil {
 		t.Fatal(err)
 	}
 	assertObjectAccounts(obj1.ID(), 0, 10, []proto.Account{acc1, acc2})
+}
+
+func TestPinnedObjectSlabs(t *testing.T) {
+	store := initPostgres(t, zap.NewNop())
+
+	acc := proto.Account{1}
+	store.addTestAccount(t, types.PublicKey(acc))
+	hk := store.addTestHost(t)
+	store.addTestContract(t, hk)
+
+	obj := store.pinTestObject(t, acc, hk)
+	key := obj.ID()
+	want, err := store.ObjectSlabs(acc, key, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	} else if got, err := store.PinnedObjectSlabs(key); err != nil {
+		t.Fatal(err)
+	} else if !reflect.DeepEqual(got, want) {
+		t.Fatalf("expected slabs %+v, got %+v", want, got)
+	}
+
+	// blocked objects are still served
+	if err := store.BlockObject(key, "dmca", nil); err != nil {
+		t.Fatal(err)
+	} else if got, err := store.PinnedObjectSlabs(key); err != nil {
+		t.Fatal(err)
+	} else if !reflect.DeepEqual(got, want) {
+		t.Fatalf("expected slabs %+v, got %+v", want, got)
+	}
+
+	// unpinned keys are not found
+	if _, err := store.PinnedObjectSlabs(frand.Entropy256()); !errors.Is(err, slabs.ErrObjectNotFound) {
+		t.Fatalf("expected ErrObjectNotFound, got %v", err)
+	}
+
+	// space pins are found too
+	spaceKey := store.addTestSpace(t, acc).PublicKey()
+	spaceObj := store.pinTestObject(t, acc, hk)
+	if err := store.PinSpaceObject(acc, spaceKey, spaceObj.PinRequest()); err != nil {
+		t.Fatal(err)
+	}
+	spaceWant, err := store.SpaceObject(acc, spaceKey, spaceObj.ID())
+	if err != nil {
+		t.Fatal(err)
+	} else if err := store.DeleteObject(acc, spaceObj.ID()); err != nil {
+		t.Fatal(err)
+	} else if got, err := store.PinnedObjectSlabs(spaceObj.ID()); err != nil {
+		t.Fatal(err)
+	} else if !reflect.DeepEqual(got, spaceWant.Slabs) {
+		t.Fatalf("expected slabs %+v, got %+v", spaceWant.Slabs, got)
+	}
 }
 
 func TestSpaceObjectLookups(t *testing.T) {
@@ -1551,7 +1602,7 @@ func TestSpaceObjectLookups(t *testing.T) {
 			t.Fatalf("object accounts at offset %d, limit %d: got %+v, want %+v", page.offset, page.limit, got, want)
 		}
 	}
-	if err := store.BlockObject(obj.ID(), "tos violation"); err != nil {
+	if err := store.BlockObject(obj.ID(), "tos violation", nil); err != nil {
 		t.Fatal(err)
 	}
 	assertLookups(expected)

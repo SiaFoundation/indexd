@@ -75,6 +75,13 @@ func WithExceedsQuota() URLQueryParameterOption {
 	}
 }
 
+// WithIncludeBlocked sets the 'includeblocked' parameter.
+func WithIncludeBlocked() URLQueryParameterOption {
+	return func(q url.Values) {
+		q.Set("includeblocked", "true")
+	}
+}
+
 // WithProtocol sets the 'protocol' parameter in Hosts
 func WithProtocol(protocol chain.Protocol) URLQueryParameterOption {
 	return func(q url.Values) {

@@ -762,6 +762,12 @@ ALTER TABLE accounts
 	},
 	func(ctx context.Context, tx *txn, log *zap.Logger) error {
 		_, err := tx.Exec(ctx, `
+ALTER TABLE blocked_objects ADD COLUMN preserve_until TIMESTAMP WITH TIME ZONE;
+ALTER TABLE accounts ADD COLUMN prune_skipped BOOLEAN NOT NULL DEFAULT FALSE;`)
+		return err
+	},
+	func(ctx context.Context, tx *txn, log *zap.Logger) error {
+		_, err := tx.Exec(ctx, `
 CREATE INDEX slabs_unrecoverable_idx ON slabs(digest) WHERE unrecoverable_reason IS NOT NULL;
 CREATE TABLE slab_republish_queue (id BIGSERIAL PRIMARY KEY, slab_digest BYTEA NOT NULL);
 CREATE FUNCTION slabs_queue_republish() RETURNS TRIGGER AS $$

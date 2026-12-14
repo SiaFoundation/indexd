@@ -229,11 +229,26 @@ func (ts testStore) setRevisionRemainingCollateral(t testing.TB, fcid types.File
 	}
 }
 
-// setContractProofHeight updates the proof height of a contract.
+// setContractProofHeight updates the proof height of a contract and the proof
+// and expiration height of its raw revision.
 func (ts testStore) setContractProofHeight(t testing.TB, fcid types.FileContractID, height uint64) {
 	t.Helper()
 
-	_, err := ts.Exec(t.Context(), `UPDATE contracts SET proof_height = $1 WHERE contract_id = $2`, height, sqlHash256(fcid))
+	rev, _, err := ts.ContractRevision(fcid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev.Revision.ProofHeight = height
+	rev.Revision.ExpirationHeight = height + proto.ProofWindow
+
+	var buf bytes.Buffer
+	e := types.NewEncoder(&buf)
+	rev.Revision.EncodeTo(e)
+	if err := e.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = ts.Exec(t.Context(), `UPDATE contracts SET proof_height = $1, raw_revision = $2 WHERE contract_id = $3`, height, buf.Bytes(), sqlHash256(fcid))
 	if err != nil {
 		t.Fatal(err)
 	}
