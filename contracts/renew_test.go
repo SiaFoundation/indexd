@@ -317,8 +317,9 @@ func TestRenewalAllowance(t *testing.T) {
 
 	assertRenewal := func(allowance types.Currency, call renewContractCall) {
 		t.Helper()
-		if call.params.Allowance != allowance {
-			t.Fatalf("expected allowance %v, got %v", allowance, call.params.Allowance)
+		// allowance includes a random payout salt of at most 2^64 H
+		if call.params.Allowance.Cmp(allowance) <= 0 || call.params.Allowance.Cmp(allowance.Add(types.NewCurrency(0, 1))) > 0 {
+			t.Fatalf("expected allowance %v plus salt, got %v", allowance, call.params.Allowance)
 		}
 	}
 

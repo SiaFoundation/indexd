@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	proto "go.sia.tech/core/rhp/v4"
@@ -13,6 +14,7 @@ import (
 	client "go.sia.tech/indexd/client/v2"
 	"go.sia.tech/indexd/hosts"
 	"go.uber.org/zap"
+	"lukechampine.com/frand"
 )
 
 const (
@@ -89,6 +91,12 @@ func (s *formContractSigner) SignV2Inputs(txn *types.V2Transaction, toSign []int
 	s.w.SignV2Inputs(txn, toSign)
 }
 
+// withPayoutSalt adds a random amount of hastings to the allowance. Hosts reject
+// a contract whose payout matches one of the renter's existing contracts.
+func withPayoutSalt(allowance types.Currency) types.Currency {
+	return allowance.Add(types.NewCurrency64(frand.Uint64n(math.MaxUint64)).Add(types.NewCurrency64(1)))
+}
+
 func withinGougingLeeway(cost, limit types.Currency) bool {
 	// cost must be 20% lower than the limit, a cost that overflows is
 	// considered too high and a limit that overflows can't be reached
@@ -117,6 +125,7 @@ func (cm *ContractManager) formContract(ctx context.Context, host types.PublicKe
 		if err != nil {
 			return fmt.Errorf("failed to calculate contract funding: %w", err)
 		}
+		allowance = withPayoutSalt(allowance)
 		formationCtx, cancel := context.WithTimeout(ctx, 5*time.Minute) // note: broadcasting on the host-side can block for up to a minute by default
 		defer cancel()
 
@@ -187,6 +196,7 @@ func (cm *ContractManager) refreshContract(ctx context.Context, contract Contrac
 			if err != nil {
 				return rhp.ContractRevision{}, proto.Usage{}, fmt.Errorf("failed to calculate contract funding: %w", err)
 			}
+			allowance = withPayoutSalt(allowance)
 
 			cappedCollateral := collateral
 			var totalCollateral types.Currency

@@ -93,6 +93,7 @@ func (cm *ContractManager) renewContract(ctx context.Context, contract Contract,
 		if err != nil {
 			return fmt.Errorf("failed to calculate contract funding: %w", err)
 		}
+		allowance = withPayoutSalt(allowance)
 		renewCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
 
