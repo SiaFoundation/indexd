@@ -2825,7 +2825,7 @@ func BenchmarkSlabs(b *testing.B) {
 	// 30 hosts to simulate default redundancy
 	var hks []types.PublicKey
 	for i := byte(0); i < 30; i++ {
-		hk := store.addTestHost(b, types.PublicKey{i})
+		hk := store.addTestHost(b, types.PublicKey{i + 1})
 		hks = append(hks, hk)
 		store.addTestContract(b, hk)
 	}
@@ -3236,7 +3236,7 @@ func BenchmarkUnhealthySlabs(b *testing.B) {
 	// hits some slabs but not all
 	var hks []types.PublicKey
 	for i := range byte(60) {
-		hk := store.addTestHost(b, types.PublicKey{i})
+		hk := store.addTestHost(b, types.PublicKey{i + 1})
 		store.addTestContract(b, hk, types.FileContractID(hk))
 		hks = append(hks, hk)
 	}

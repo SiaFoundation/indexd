@@ -341,7 +341,6 @@ func (s *Store) pinSlabs(ctx context.Context, tx *txn, account proto.Account, ne
 	}
 
 	var newPinnedData, newPinnedSize uint64
-	var reboundSectors []int64
 	for idx, slab := range toPin {
 		digest := digests[idx]
 
@@ -413,7 +412,7 @@ func (s *Store) pinSlabs(ctx context.Context, tx *txn, account proto.Account, ne
 		}
 
 		var badHosts int
-		var unpinned, rebound int64
+		var rebound int64
 		var unpinnedDeltas []unpinnedDelta
 		br := tx.SendBatch(ctx, batch)
 		sectorIDs := make([]int64, len(slab.Sectors))
@@ -433,11 +432,9 @@ func (s *Store) pinSlabs(ctx context.Context, tx *txn, account proto.Account, ne
 			} else if !bound {
 				continue
 			}
-			unpinned++
 			unpinnedDeltas = append(unpinnedDeltas, unpinnedDelta{hostID: hostID.Int64, delta: 1})
 			if existed {
 				rebound++
-				reboundSectors = append(reboundSectors, sectorIDs[i])
 			}
 		}
 		br.Close()
@@ -454,7 +451,7 @@ func (s *Store) pinSlabs(ctx context.Context, tx *txn, account proto.Account, ne
 		}
 
 		// update number of unpinned sectors
-		if unpinned > 0 {
+		if unpinned := int64(len(unpinnedDeltas)); unpinned > 0 {
 			if err := incrementNumUnpinnedSectors(ctx, tx, unpinned); err != nil {
 				return nil, fmt.Errorf("failed to increment number of unpinned sectors: %w", err)
 			} else if err := incrementHostsUnpinnedSectors(ctx, tx, unpinnedDeltas); err != nil {
@@ -462,10 +459,19 @@ func (s *Store) pinSlabs(ctx context.Context, tx *txn, account proto.Account, ne
 			}
 		}
 
-		// a hostless sector is counted as unpinnable; rebinding clears that.
+		// a hostless sector is counted as unpinnable; rebinding clears that
+		// and may make the slab repairable again.
 		if rebound > 0 {
 			if err := incrementNumUnpinnableSectors(ctx, tx, -rebound); err != nil {
 				return nil, fmt.Errorf("failed to decrement number of unpinnable sectors: %w", err)
+			} else if _, err := tx.Exec(ctx, `
+			UPDATE slabs SET
+				unrecoverable_since = NULL,
+				unrecoverable_reason = NULL,
+				consecutive_failed_repairs = CASE WHEN unrecoverable_reason IS NOT NULL THEN 0 ELSE consecutive_failed_repairs END,
+				next_repair_attempt = CASE WHEN unrecoverable_reason IS NOT NULL THEN NOW() ELSE next_repair_attempt END
+			WHERE id = $1 AND unrecoverable_since IS NOT NULL`, slabID); err != nil {
+				return nil, fmt.Errorf("failed to reset repair state: %w", err)
 			}
 		}
 
@@ -480,23 +486,6 @@ func (s *Store) pinSlabs(ctx context.Context, tx *txn, account proto.Account, ne
 		}
 		if err = tx.Tx.SendBatch(ctx, batch).Close(); err != nil {
 			return nil, fmt.Errorf("failed to insert slab sectors: %w", err)
-		}
-	}
-
-	// a rebound sector may make every slab that references it repairable
-	// again, including slabs outside this request, so their repair state is
-	// reset. Only slabs with repair state are touched: locking a slab after
-	// its sectors can deadlock with a concurrent pin or unpin of a slab
-	// sharing the sector, which the transaction retries.
-	if len(reboundSectors) > 0 {
-		if _, err := tx.Exec(ctx, `
-		UPDATE slabs SET
-			unrecoverable_since = NULL,
-			unrecoverable_reason = NULL,
-			consecutive_failed_repairs = CASE WHEN unrecoverable_reason IS NOT NULL THEN 0 ELSE consecutive_failed_repairs END,
-			next_repair_attempt = CASE WHEN unrecoverable_reason IS NOT NULL THEN NOW() ELSE next_repair_attempt END
-		WHERE unrecoverable_since IS NOT NULL AND id IN (SELECT slab_id FROM slab_sectors WHERE sector_id = ANY($1))`, reboundSectors); err != nil {
-			return nil, fmt.Errorf("failed to reset repair state: %w", err)
 		}
 	}
 
