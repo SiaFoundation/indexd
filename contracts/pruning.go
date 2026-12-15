@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -277,11 +278,10 @@ func (cm *ContractManager) fetchContractRoots(ctx context.Context, lc *LockedCon
 	}
 
 	err = fetch()
-	if err == nil && length == 0 {
-		// a local revision without roots might be stale, sync it with the
-		// host before treating the contract as empty
+	if (err == nil && length == 0) || (proto.ErrorCode(err) == proto.ErrorCodeBadRequest && strings.Contains(err.Error(), "range exceeds contract sectors")) {
+		// the local revision might be stale, sync and retry
 		if err := cm.rev.SyncRevision(ctx, lc); err != nil {
-			return 0, nil, types.V2FileContract{}, fmt.Errorf("failed to sync empty contract revision: %w", err)
+			return 0, nil, types.V2FileContract{}, fmt.Errorf("failed to sync contract revision: %w", err)
 		}
 		err = fetch()
 	}

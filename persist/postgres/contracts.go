@@ -94,7 +94,13 @@ func (s *Store) ContractsStats() (resp contracts.Stats, _ error) {
 		}
 
 		var numPendingPruneBackfills uint64
-		err = tx.QueryRow(ctx, `SELECT COUNT(*) FROM contract_sectors_map WHERE prune_backfill_end > 0`).Scan(&numPendingPruneBackfills)
+		// bad contracts aren't pruned
+		err = tx.QueryRow(ctx, `
+			SELECT COUNT(*)
+			FROM contract_sectors_map csm
+			INNER JOIN contracts c ON c.contract_id = csm.contract_id
+			WHERE csm.prune_backfill_end > 0 AND c.good = TRUE
+		`).Scan(&numPendingPruneBackfills)
 		if err != nil {
 			return err
 		}
