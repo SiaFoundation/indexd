@@ -339,3 +339,65 @@ func TestRenewalAllowance(t *testing.T) {
 	// allowance is doubled to allow for two account funding cycles before next refresh
 	assertRenewal(allowance.Mul64(2), mock.host(good.PublicKey).renewCalls[0])
 }
+
+func TestRenewalFullContract(t *testing.T) {
+	amMock := newAccountsManagerMock()
+	cmMock := newChainManagerMock()
+
+	const (
+		period      = 50
+		renewWindow = 10
+	)
+
+	store := newTestStore(t)
+	hmMock := newHostManagerMock(store)
+
+	good := goodHost(1)
+	store.addTestHost(t, good)
+	hmMock.settings[good.PublicKey] = goodSettings
+
+	// one regular and one full contract, both in the renew window
+	blockHeight := cmMock.TipState().Index.Height
+	regular := store.addTestContract(t, good.PublicKey, true, types.FileContractID{1})
+	full := store.addTestContract(t, good.PublicKey, true, types.FileContractID{2})
+	store.setContractSize(t, full, contracts.MaxRenewableContractSize(goodSettings, period))
+	for _, fcid := range []types.FileContractID{regular, full} {
+		store.setContractProofHeight(t, fcid, blockHeight+renewWindow)
+		store.setContractExpirationHeight(t, fcid, 9999)
+	}
+
+	mock := newClientMock()
+	rev := contracts.NewRevisionManager(mock, cmMock, store, 1, zaptest.NewLogger(t))
+	cm := contracts.NewTestContractManager(types.PublicKey{1}, amMock, nil, cmMock, store, mock, nil, rev, contracts.NewContractLocker(), hmMock, &syncerMock{}, &walletMock{})
+
+	if err := cm.PerformContractRenewals(context.Background(), period, renewWindow, zap.NewNop()); err != nil {
+		t.Fatal(err)
+	}
+	calls := mock.host(good.PublicKey).renewCalls
+	if len(calls) != 2 {
+		t.Fatalf("expected 2 renewals, got %d", len(calls))
+	}
+
+	fundTarget, err := cm.ContractFundTarget(context.Background(), good, contracts.MinAllowance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range calls {
+		switch call.params.Contract.ID {
+		case regular:
+			if !call.params.Allowance.Equals(fundTarget.Mul64(2)) {
+				t.Fatalf("expected allowance %v, got %v", fundTarget.Mul64(2), call.params.Allowance)
+			} else if call.params.Collateral.IsZero() {
+				t.Fatal("expected collateral for regular contract")
+			}
+		case full:
+			if !call.params.Allowance.Equals(contracts.MinAllowance) {
+				t.Fatalf("expected allowance %v, got %v", contracts.MinAllowance, call.params.Allowance)
+			} else if !call.params.Collateral.IsZero() {
+				t.Fatalf("expected no collateral, got %v", call.params.Collateral)
+			}
+		default:
+			t.Fatalf("unexpected renewal of %v", call.params.Contract.ID)
+		}
+	}
+}
