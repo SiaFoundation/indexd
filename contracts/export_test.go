@@ -28,6 +28,7 @@ var (
 	NewTestContractManager = newContractManager
 
 	ContractFunding           = contractFunding
+	MaxRenewableContractSize  = maxRenewableContractSize
 	IsBeyondMaxRevisionHeight = isBeyondMaxRevisionHeight
 )
 
