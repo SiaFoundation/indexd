@@ -380,11 +380,13 @@ func TestMarkSlabUnrecoverable(t *testing.T) {
 		t.Fatalf("expected 0 unrecoverable slabs, got %d", stats.UnrecoverableSlabs)
 	}
 
-	// rebinding a lost sector only revives the slab that was pinned
 	shared := slabs.PinnedSector{Root: frand.Entropy256(), HostKey: host}
-	slab3, slab4 := newTestSlab(host, shared), newTestSlab(host, shared)
-	ids := store.pinTestSlabs(t, account, slab3, slab4)
-	loseAllSectors()
+	bound := slabs.PinnedSector{Root: frand.Entropy256(), HostKey: host}
+	slab3 := newTestSlab(host, shared, bound)
+	ids := store.pinTestSlabs(t, account, slab3, newTestSlab(host, shared), newTestSlab(host, bound))
+	if err := store.MarkSectorsLost(host, []types.Hash256{shared.Root}); err != nil {
+		t.Fatal(err)
+	}
 	for _, id := range ids {
 		if err := store.MarkSlabUnrecoverable(id, "shard root mismatch"); err != nil {
 			t.Fatal(err)
@@ -392,7 +394,8 @@ func TestMarkSlabUnrecoverable(t *testing.T) {
 	}
 	store.pinTestSlabs(t, account, slab3)
 	assertUnrecoverable(ids[0], "")
-	assertUnrecoverable(ids[1], "shard root mismatch")
+	assertUnrecoverable(ids[1], "")
+	assertUnrecoverable(ids[2], "shard root mismatch")
 }
 
 // backdateRecoveryWindow starts the slab's recovery window age ago.
