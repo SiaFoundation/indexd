@@ -600,6 +600,10 @@ func shouldReplaceContract(current, candidate candidateContract) bool {
 		// current contract is only good for funding, candidate is not and can't
 		// be refreshed.
 		return false
+	case current.goodForFundingRefresh == nil && candidate.goodForFundingRefresh != nil && candidate.goodForFunding != nil:
+		// current contract can be refreshed for funding, candidate cannot and
+		// is not good for funding.
+		return false
 	}
 	return true
 }

@@ -1057,6 +1057,18 @@ func TestShouldReplaceContract(t *testing.T) {
 			candidate: contract(false, false, false),
 			should:    true,
 		},
+		{
+			name:      "current funding refreshable > not",
+			current:   contract(false, false, false),
+			candidate: contract(false, false, false).WithGoodForFundingRefresh(fmt.Errorf("in renew window")),
+			should:    false,
+		},
+		{
+			name:      "candidate funding refreshable > not",
+			current:   contract(false, false, false).WithGoodForFundingRefresh(fmt.Errorf("in renew window")),
+			candidate: contract(false, false, false),
+			should:    true,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

@@ -41,6 +41,11 @@ func NewCandidateContract(goodForAppend, goodForFunding, goodForRefresh error) C
 	}
 }
 
+func (cc CandidateContract) WithGoodForFundingRefresh(err error) CandidateContract {
+	cc.goodForFundingRefresh = err
+	return cc
+}
+
 func (cc CandidateContract) GoodForAppend() error { return cc.goodForAppend }
 
 func (cc CandidateContract) GoodForFunding() error { return cc.goodForFunding }
