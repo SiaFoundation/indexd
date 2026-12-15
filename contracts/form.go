@@ -94,7 +94,7 @@ func (s *formContractSigner) SignV2Inputs(txn *types.V2Transaction, toSign []int
 // withPayoutSalt adds a random amount of hastings to the allowance. Hosts reject
 // a contract whose payout matches one of the renter's existing contracts.
 func withPayoutSalt(allowance types.Currency) types.Currency {
-	return allowance.Add(types.NewCurrency64(frand.Uint64n(math.MaxUint64)).Add(types.NewCurrency64(1)))
+	return allowance.Add(types.NewCurrency64(frand.Uint64n(math.MaxUint64) + 1))
 }
 
 func withinGougingLeeway(cost, limit types.Currency) bool {

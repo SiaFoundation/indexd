@@ -485,6 +485,13 @@ func TestPerformContractFormation(t *testing.T) {
 	rev := contracts.NewRevisionManager(mock, cmMock, store, 1, zaptest.NewLogger(t))
 	cm := contracts.NewTestContractManager(renterKey, amMock, nil, cmMock, store, mock, nil, rev, contracts.NewContractLocker(), hm, syncerMock, wallet)
 
+	assertSalted := func(want, got types.Currency) {
+		t.Helper()
+		if got.Cmp(want) <= 0 || got.Cmp(want.Add(types.NewCurrency(0, 1))) >= 0 {
+			t.Fatalf("expected allowance %v plus salt, got %v", want, got)
+		}
+	}
+
 	assertGoodContracts := func(goodCount, formations, refreshes int) {
 		t.Helper()
 
@@ -528,6 +535,10 @@ func TestPerformContractFormation(t *testing.T) {
 
 		// assert that we attempted to form contracts with the right hosts,
 		// settings and params
+		fundTarget, err := cm.ContractFundTarget(context.Background(), good[0], contracts.MinAllowance)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var formCalls, refreshCalls int
 		for _, calls := range mock.hosts {
 			formCalls += len(calls.formCalls)
@@ -536,11 +547,22 @@ func TestPerformContractFormation(t *testing.T) {
 				if call.params.Prices.SigHash() != goodSettings.Prices.SigHash() {
 					t.Fatal("expected formation to use the scanned host prices")
 				}
+				allowance, _, err := contracts.ContractFunding(goodSettings, 0, fundTarget.Mul64(2), maintenanceSettings.Period+proto.ProofWindow)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertSalted(allowance, call.params.Allowance)
 			}
 			for _, call := range calls.refreshCalls {
 				if call.params.Prices.SigHash() != goodSettings.Prices.SigHash() {
 					t.Fatal("expected refresh to use the scanned host prices")
 				}
+				rev := call.params.Contract.Revision
+				allowance, _, err := contracts.ContractFunding(goodSettings, rev.Filesize, fundTarget.Mul64(2), rev.ExpirationHeight-goodSettings.Prices.TipHeight)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertSalted(allowance, call.params.Allowance)
 			}
 		}
 		switch {
