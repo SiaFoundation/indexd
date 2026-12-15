@@ -57,7 +57,7 @@ func (cm *ContractManager) performContractRenewals(ctx context.Context, period, 
 			}
 		}
 		attempted++
-		if err := cm.renewContract(ctx, contract, newProofHeight, log); err != nil {
+		if err := cm.renewContract(ctx, contract, newProofHeight, period, log); err != nil {
 			log.Error("failed to renew contract", zap.Error(err))
 			continue
 		}
@@ -75,10 +75,10 @@ func (cm *ContractManager) performContractRenewals(ctx context.Context, period, 
 	return nil
 }
 
-func (cm *ContractManager) renewContract(ctx context.Context, contract Contract, proofHeight uint64, log *zap.Logger) error {
+func (cm *ContractManager) renewContract(ctx context.Context, contract Contract, proofHeight, period uint64, log *zap.Logger) error {
 	return cm.hosts.WithScannedHost(ctx, contract.HostKey, func(host hosts.Host) error {
 		// calculate funding target
-		minAllowance, err := cm.ContractFundTarget(ctx, host, minAllowance)
+		fundTarget, err := cm.ContractFundTarget(ctx, host, minAllowance)
 		if err != nil {
 			return fmt.Errorf("failed to get fund target: %w", err)
 		}
@@ -89,9 +89,13 @@ func (cm *ContractManager) renewContract(ctx context.Context, contract Contract,
 		duration := proofHeight + proto.ProofWindow - settings.Prices.TipHeight
 
 		// allowance is doubled to allow for two account funding cycles before next refresh
-		allowance, collateral, err := contractFunding(settings, contract.Size, minAllowance.Mul64(2), duration)
+		allowance, collateral, err := contractFunding(settings, contract.Size, fundTarget.Mul64(2), duration)
 		if err != nil {
 			return fmt.Errorf("failed to calculate contract funding: %w", err)
+		}
+		if contract.Size >= maxRenewableContractSize(settings, period) {
+			// full contracts are replaced, only keep enough allowance for pruning
+			allowance, collateral = minAllowance, types.ZeroCurrency
 		}
 		allowance = withPayoutSalt(allowance)
 		renewCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
