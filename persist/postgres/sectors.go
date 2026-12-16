@@ -269,7 +269,8 @@ func (s *Store) markFailingSectorsLostBatch(hostKey types.PublicKey, maxChecks, 
 
 // PinSlabs adds slabs to the database for pinning. The slabs are associated
 // with the provided account. A sector's reported upload time, capped at now,
-// becomes its uploaded_at.
+// becomes its uploaded_at. A slab with lost sectors is only attached to the
+// account if it already exists, leaving its stored sectors untouched.
 func (s *Store) PinSlabs(account proto.Account, nextIntegrityCheck time.Time, toPin ...slabs.SlabPinParams) ([]slabs.SlabID, error) {
 	var digests []slabs.SlabID
 	err := s.transaction(func(ctx context.Context, tx *txn) error {
@@ -349,12 +350,7 @@ func (s *Store) pinSlabs(ctx context.Context, tx *txn, account proto.Account, ne
 		err = tx.QueryRow(ctx, `
 		INSERT INTO slabs (digest, encryption_key, min_shards, version)
 		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (digest) DO UPDATE SET
-			pinned_at = NOW(),
-			unrecoverable_since = NULL,
-			unrecoverable_reason = NULL,
-			consecutive_failed_repairs = CASE WHEN slabs.unrecoverable_reason IS NOT NULL THEN 0 ELSE slabs.consecutive_failed_repairs END,
-			next_repair_attempt = CASE WHEN slabs.unrecoverable_reason IS NOT NULL THEN NOW() ELSE slabs.next_repair_attempt END
+		ON CONFLICT (digest) DO UPDATE SET pinned_at = NOW()
 		RETURNING id, (xmax <> 0)
 		`, sqlHash256(digest), sqlHash256(slab.EncryptionKey), slab.MinShards, slab.Version).Scan(&slabID, &existingSlab)
 		if err != nil {
@@ -375,6 +371,13 @@ func (s *Store) pinSlabs(ctx context.Context, tx *txn, account proto.Account, ne
 		if res.RowsAffected() > 0 {
 			newPinnedData += slab.DataSize()
 			newPinnedSize += slab.Size()
+		}
+
+		if slab.HasLostSectors() {
+			if !existingSlab {
+				return nil, fmt.Errorf("%w: slab %d: a new slab requires a host key for every sector", slabs.ErrInvalidPinParams, idx)
+			}
+			continue
 		}
 
 		if !existingSlab {
@@ -409,7 +412,7 @@ func (s *Store) pinSlabs(ctx context.Context, tx *txn, account proto.Account, ne
 		}
 
 		var badHosts int
-		var unpinned, rebound int64
+		var reboundSectorIDs []int64
 		var unpinnedDeltas []unpinnedDelta
 		br := tx.SendBatch(ctx, batch)
 		sectorIDs := make([]int64, len(slab.Sectors))
@@ -429,10 +432,9 @@ func (s *Store) pinSlabs(ctx context.Context, tx *txn, account proto.Account, ne
 			} else if !bound {
 				continue
 			}
-			unpinned++
 			unpinnedDeltas = append(unpinnedDeltas, unpinnedDelta{hostID: hostID.Int64, delta: 1})
 			if existed {
-				rebound++
+				reboundSectorIDs = append(reboundSectorIDs, sectorIDs[i])
 			}
 		}
 		br.Close()
@@ -449,7 +451,7 @@ func (s *Store) pinSlabs(ctx context.Context, tx *txn, account proto.Account, ne
 		}
 
 		// update number of unpinned sectors
-		if unpinned > 0 {
+		if unpinned := int64(len(unpinnedDeltas)); unpinned > 0 {
 			if err := incrementNumUnpinnedSectors(ctx, tx, unpinned); err != nil {
 				return nil, fmt.Errorf("failed to increment number of unpinned sectors: %w", err)
 			} else if err := incrementHostsUnpinnedSectors(ctx, tx, unpinnedDeltas); err != nil {
@@ -457,10 +459,22 @@ func (s *Store) pinSlabs(ctx context.Context, tx *txn, account proto.Account, ne
 			}
 		}
 
-		// a hostless sector is counted as unpinnable; rebinding clears that.
-		if rebound > 0 {
-			if err := incrementNumUnpinnableSectors(ctx, tx, -rebound); err != nil {
+		if len(reboundSectorIDs) > 0 {
+			if err := incrementNumUnpinnableSectors(ctx, tx, -int64(len(reboundSectorIDs))); err != nil {
 				return nil, fmt.Errorf("failed to decrement number of unpinnable sectors: %w", err)
+			} else if _, err := tx.Exec(ctx, `
+			UPDATE slabs SET
+				unrecoverable_since = NULL,
+				unrecoverable_reason = NULL,
+				consecutive_failed_repairs = CASE WHEN unrecoverable_reason IS NOT NULL THEN 0 ELSE consecutive_failed_repairs END,
+				next_repair_attempt = CASE WHEN unrecoverable_reason IS NOT NULL THEN NOW() ELSE next_repair_attempt END
+			WHERE id IN (
+				SELECT s.id FROM slabs s
+				INNER JOIN slab_sectors ss ON ss.slab_id = s.id
+				WHERE ss.sector_id = ANY($1) AND s.unrecoverable_since IS NOT NULL
+				ORDER BY s.digest FOR NO KEY UPDATE OF s NOWAIT
+			)`, reboundSectorIDs); err != nil {
+				return nil, fmt.Errorf("failed to reset repair state: %w", err)
 			}
 		}
 

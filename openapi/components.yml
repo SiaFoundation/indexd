@@ -654,7 +654,7 @@ components:
         hostKey:
           allOf:
             - $ref: "#/components/schemas/PublicKey"
-            - description: The public key of the host storing the sector
+            - description: The public key of the host storing the sector. Lost sectors awaiting migration have a zero host key. A slab with such a sector can only be pinned if the indexer already tracks it, and pinning it leaves the stored sector locations and upload times unchanged.
 
     PinnedSlab:
       type: object

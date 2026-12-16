@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1027,9 +1028,10 @@ func TestAccountLastUsedBumped(t *testing.T) {
 func TestSharedObjects(t *testing.T) {
 	ctx := t.Context()
 
-	// create cluster with three hosts
+	// create cluster with three hosts, migrations are disabled so a lost sector
+	// stays lost
 	logger := zap.NewNop()
-	cluster := testutils.NewCluster(t, testutils.WithHosts(14), testutils.WithLogger(logger))
+	cluster := testutils.NewCluster(t, testutils.WithHosts(14), testutils.WithLogger(logger), testutils.WithIndexer(testutils.WithSlabOptions(slabs.WithMigrations(false))))
 	indexer := cluster.Indexer
 	adminClient := indexer.Admin
 
@@ -1127,6 +1129,64 @@ func TestSharedObjects(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when creating shared URL with past expiry")
 	}
+
+	// wait for the sectors to be pinned to contracts, so pinning can't
+	// rebind the sector after it's lost
+	for i := 0; ; i++ {
+		slab, err := indexer.Store().Slab(slab1Params.Digest())
+		if err != nil {
+			t.Fatal(err)
+		} else if !slices.ContainsFunc(slab.Sectors, func(s slabs.Sector) bool { return s.ContractID == nil }) {
+			break
+		} else if i == 100 {
+			t.Fatal("slab not pinned to contracts")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	// a host loses one sector
+	lost := slab1Params.Sectors[0]
+	if err := indexer.Store().MarkSectorsLost(lost.HostKey, []types.Hash256{lost.Root}); err != nil {
+		t.Fatal(err)
+	}
+
+	shareURL, err = appClient.CreateSharedObjectURL(ctx, sk1, obj.ID(), encryptionKey, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedObj, _, err = appClient.SharedObject(ctx, shareURL)
+	if err != nil {
+		t.Fatal(err)
+	} else if sharedObj.Slabs[0].Sectors[0].HostKey != (types.PublicKey{}) {
+		t.Fatal("expected the lost sector to have no host key")
+	}
+
+	// the recipient re-pins the slabs as is
+	rePin := sharedObj.Slabs[0].Pin()
+	slabIDs, err := appClient.PinSlabs(ctx, sk2, rePin, sharedObj.Slabs[1].Pin())
+	if err != nil {
+		t.Fatal(err)
+	} else if len(slabIDs) != 2 || slabIDs[0] != slab1Params.Digest() || slabIDs[1] != slab2Params.Digest() {
+		t.Fatalf("expected slabs %v and %v, got %v", slab1Params.Digest(), slab2Params.Digest(), slabIDs)
+	}
+
+	// and pins the object under its own account
+	obj2 := slabs.SealedObject{
+		EncryptedDataKey:     frand.Bytes(72),
+		EncryptedMetadataKey: frand.Bytes(72),
+		Slabs:                sharedObj.Slabs,
+	}
+	obj2.Sign(sk2)
+	if err := appClient.PinObject(ctx, sk2, obj2); err != nil {
+		t.Fatal(err)
+	} else if obj2.ID() != obj.ID() {
+		t.Fatalf("expected object %v, got %v", obj.ID(), obj2.ID())
+	}
+
+	// a new slab with a sector without a host key is rejected
+	rePin.EncryptionKey = frand.Entropy256()
+	_, err = appClient.PinSlabs(ctx, sk2, rePin)
+	assertStatus(t, err, http.StatusBadRequest)
 }
 
 func TestMaxRequestSize(t *testing.T) {
