@@ -462,6 +462,8 @@ func TestContractsForBroadcasting(t *testing.T) {
 func TestContractsForFunding(t *testing.T) {
 	store := initPostgres(t, zaptest.NewLogger(t).Named("postgres"))
 
+	const maxContractSize = 1 << 40
+
 	updateAllowance := func(contractID types.FileContractID, allowance types.Currency) {
 		t.Helper()
 		_, err := store.pool.Exec(t.Context(), `UPDATE contracts SET initial_allowance = $1, remaining_allowance = $1 WHERE contract_id = $2`, sqlCurrency(allowance), sqlHash256(contractID))
@@ -488,7 +490,7 @@ func TestContractsForFunding(t *testing.T) {
 
 	// assert only 3 contracts are returned for h1, in order, the fourth has no
 	// remaining allowance and h2 doesn't have contracts yet
-	if fcids, err := store.ContractsForFunding(hk1, 10); err != nil {
+	if fcids, err := store.ContractsForFunding(hk1, maxContractSize, 10); err != nil {
 		t.Fatal("unexpected", err)
 	} else if len(fcids) != 3 {
 		t.Fatalf("expected 3 contract, got %d", len(fcids))
@@ -498,11 +500,11 @@ func TestContractsForFunding(t *testing.T) {
 		t.Fatalf("expected contract %v, got %v", fcid3, fcids[1])
 	} else if fcids[2] != fcid1 {
 		t.Fatalf("expected contract %v, got %v", fcid1, fcids[2])
-	} else if fcids, err := store.ContractsForFunding(hk1, 1); err != nil {
+	} else if fcids, err := store.ContractsForFunding(hk1, maxContractSize, 1); err != nil {
 		t.Fatal("unexpected", err)
 	} else if len(fcids) != 1 {
 		t.Fatalf("expected 1 contract, got %d", len(fcids))
-	} else if fcids, err := store.ContractsForFunding(hk2, 10); err != nil {
+	} else if fcids, err := store.ContractsForFunding(hk2, maxContractSize, 10); err != nil {
 		t.Fatal("unexpected", err)
 	} else if len(fcids) != 0 {
 		t.Fatalf("expected no contracts, got %d", len(fcids))
@@ -528,18 +530,31 @@ func TestContractsForFunding(t *testing.T) {
 	updateAllowance(fcid5, types.Siacoins(1))
 
 	// assert we have only one contract for h1 now, and one on h2
-	if fcids, err := store.ContractsForFunding(hk1, 10); err != nil {
+	if fcids, err := store.ContractsForFunding(hk1, maxContractSize, 10); err != nil {
 		t.Fatal("unexpected", err)
 	} else if len(fcids) != 1 {
 		t.Fatalf("expected 1 contract, got %d", len(fcids))
 	} else if fcids[0] != fcid3 {
 		t.Fatalf("expected contract %v, got %v", fcid3, fcids[0])
-	} else if fcids, err := store.ContractsForFunding(hk2, 10); err != nil {
+	} else if fcids, err := store.ContractsForFunding(hk2, maxContractSize, 10); err != nil {
 		t.Fatal("unexpected", err)
 	} else if len(fcids) != 1 {
 		t.Fatalf("expected 1 contract, got %d", len(fcids))
 	} else if fcids[0] != fcid5 {
 		t.Fatalf("expected contract %v, got %v", fcid5, fcids[0])
+	}
+
+	// assert contracts that reached the max size are not returned
+	if _, err := store.pool.Exec(t.Context(), `UPDATE contracts SET capacity = $1, size = $1 WHERE contract_id = $2`, proto.SectorSize, sqlHash256(fcid5)); err != nil {
+		t.Fatal(err)
+	} else if fcids, err := store.ContractsForFunding(hk2, proto.SectorSize, 10); err != nil {
+		t.Fatal("unexpected", err)
+	} else if len(fcids) != 0 {
+		t.Fatalf("expected no contracts, got %d", len(fcids))
+	} else if fcids, err := store.ContractsForFunding(hk2, proto.SectorSize+1, 10); err != nil {
+		t.Fatal("unexpected", err)
+	} else if len(fcids) != 1 {
+		t.Fatalf("expected 1 contract, got %d", len(fcids))
 	}
 }
 
@@ -2366,7 +2381,7 @@ func BenchmarkContracts(b *testing.B) {
 	for _, limit := range apiLimits {
 		b.Run(fmt.Sprintf("contracts_for_funding_limit_%d", limit), func(b *testing.B) {
 			for b.Loop() {
-				_, err := store.ContractsForFunding(hosts[frand.Intn(len(hosts))], limit)
+				_, err := store.ContractsForFunding(hosts[frand.Intn(len(hosts))], maxContractSize, limit)
 				if err != nil {
 					b.Fatal(err)
 				}

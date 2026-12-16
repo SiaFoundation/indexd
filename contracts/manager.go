@@ -124,7 +124,7 @@ type (
 		ContractRevision(contractID types.FileContractID) (rhp.ContractRevision, bool, error)
 		ContractElementsForBroadcast(maxBlocksSinceExpiry uint64) ([]types.V2FileContractElement, error)
 		ContractsForBroadcasting(minBroadcast time.Time, limit int) ([]types.FileContractID, error)
-		ContractsForFunding(hk types.PublicKey, limit int) ([]types.FileContractID, error)
+		ContractsForFunding(hk types.PublicKey, maxContractSize uint64, limit int) ([]types.FileContractID, error)
 		ContractsForPinning(hk types.PublicKey, maxContractSize uint64) ([]types.FileContractID, error)
 		ContractsForPruning(hk types.PublicKey) ([]types.FileContractID, error)
 		ClaimContractForPruning(contractID types.FileContractID, claimDuration time.Duration) (bool, error)

@@ -394,9 +394,10 @@ func (s *Store) ContractsForBroadcasting(minBroadcast time.Time, limit int) ([]t
 }
 
 // ContractsForFunding returns up to 'limit' contracts for the given host key
-// that are good for funding ephemeral accounts with. The contracts are sorted
-// by the remaining allowance in descending fashion.
-func (s *Store) ContractsForFunding(hk types.PublicKey, limit int) ([]types.FileContractID, error) {
+// that are good for funding ephemeral accounts with and have a size less than
+// the given max contract size. The contracts are sorted by the remaining
+// allowance in descending fashion.
+func (s *Store) ContractsForFunding(hk types.PublicKey, maxContractSize uint64, limit int) ([]types.FileContractID, error) {
 	var fcids []types.FileContractID
 	err := s.transaction(func(ctx context.Context, tx *txn) error {
 		fcids = fcids[:0] // reuse same slice if transaction retries
@@ -414,10 +415,11 @@ WHERE
 	c.renewed_to IS NULL AND
 	c.good AND
 	c.remaining_allowance > 0 AND
+	c.size < $2 AND
 	c.proof_height > globals.scanned_height
 ORDER BY c.remaining_allowance DESC
-LIMIT $2
-`, sqlPublicKey(hk), limit)
+LIMIT $3
+`, sqlPublicKey(hk), maxContractSize, limit)
 		if err != nil {
 			return fmt.Errorf("failed to fetch contracts for funding: %w", err)
 		}

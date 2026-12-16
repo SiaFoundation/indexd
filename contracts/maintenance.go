@@ -95,47 +95,40 @@ loop:
 				cancel()
 			}()
 
-			// fetch contracts for funding
-			contractIDs, err := cm.store.ContractsForFunding(hostKey, 10)
-			if err != nil {
-				log.Error("failed to fetch contracts for funding", zap.Error(err))
-				return
-			}
-
 			// fund accounts
-			if len(contractIDs) > 0 {
-				err := cm.hosts.WithScannedHost(ctx, hostKey, func(host hosts.Host) error {
-					contractIDs, err := cm.preferNonFullContracts(contractIDs, maxRenewableContractSize(host.Settings, ms.Period))
-					if err != nil {
-						log.Error("failed to filter contracts for funding", zap.Error(err))
-						return nil
-					}
-
-					// fund service accounts
-					err = cm.FundServiceAccounts(ctx, host, contractIDs, log)
-					if err != nil {
-						log.Debug("failed to fund service accounts", zap.Error(err))
-					}
-
-					// fund account pools
-					err = cm.FundPools(ctx, host, contractIDs, quotas, log)
-					if err != nil {
-						log.Debug("failed to fund account pools", zap.Error(err))
-					}
-
-					// fund legacy accounts
-					err = cm.FundAccounts(ctx, host, contractIDs, quotas, log)
-					if err != nil {
-						log.Debug("failed to fund accounts", zap.Error(err))
-					}
-
-					return nil
-				})
+			err := cm.hosts.WithScannedHost(ctx, hostKey, func(host hosts.Host) error {
+				// full contracts need their remaining allowance for pruning
+				contractIDs, err := cm.store.ContractsForFunding(hostKey, maxRenewableContractSize(host.Settings, ms.Period), 10)
 				if err != nil {
-					log.Debug("failed to scan host for funding", zap.Error(err))
+					log.Error("failed to fetch contracts for funding", zap.Error(err))
+					return nil
+				} else if len(contractIDs) == 0 {
+					log.Debug("no contracts for funding")
+					return nil
 				}
-			} else {
-				log.Debug("no contracts for funding")
+
+				// fund service accounts
+				err = cm.FundServiceAccounts(ctx, host, contractIDs, log)
+				if err != nil {
+					log.Debug("failed to fund service accounts", zap.Error(err))
+				}
+
+				// fund account pools
+				err = cm.FundPools(ctx, host, contractIDs, quotas, log)
+				if err != nil {
+					log.Debug("failed to fund account pools", zap.Error(err))
+				}
+
+				// fund legacy accounts
+				err = cm.FundAccounts(ctx, host, contractIDs, quotas, log)
+				if err != nil {
+					log.Debug("failed to fund accounts", zap.Error(err))
+				}
+
+				return nil
+			})
+			if err != nil {
+				log.Debug("failed to scan host for funding", zap.Error(err))
 			}
 
 			// always attach pools, even without contracts
@@ -148,25 +141,6 @@ loop:
 
 	log.Debug("funding finished", zap.Duration("duration", time.Since(start)))
 	return ctx.Err()
-}
-
-// preferNonFullContracts filters out full contracts since they need their
-// remaining allowance for pruning. If all contracts are full, they are returned
-// in their original order, which is by remaining allowance in descending fashion.
-func (cm *ContractManager) preferNonFullContracts(contractIDs []types.FileContractID, maxSize uint64) ([]types.FileContractID, error) {
-	var nonFull []types.FileContractID
-	for _, contractID := range contractIDs {
-		contract, err := cm.store.Contract(contractID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to fetch contract %v: %w", contractID, err)
-		} else if contract.Size < maxSize {
-			nonFull = append(nonFull, contractID)
-		}
-	}
-	if len(nonFull) == 0 {
-		return contractIDs, nil
-	}
-	return nonFull, nil
 }
 
 // maintenanceLoop performs any background tasks that the contract manager needs
