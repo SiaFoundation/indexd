@@ -4,7 +4,9 @@ import (
 	"context"
 	"testing"
 
+	proto "go.sia.tech/core/rhp/v4"
 	"go.sia.tech/core/types"
+	"go.sia.tech/indexd/accounts"
 	"go.sia.tech/indexd/contracts"
 	"go.sia.tech/indexd/hosts"
 	"go.uber.org/zap"
@@ -345,7 +347,7 @@ func TestRenewalFullContract(t *testing.T) {
 	cmMock := newChainManagerMock()
 
 	const (
-		period      = 50
+		period      = 4320
 		renewWindow = 10
 	)
 
@@ -354,13 +356,25 @@ func TestRenewalFullContract(t *testing.T) {
 
 	good := goodHost(1)
 	store.addTestHost(t, good)
-	hmMock.settings[good.PublicKey] = goodSettings
+	// price egress so the fund target exceeds the minimum allowance
+	good.Settings = goodSettings
+	good.Settings.Prices.EgressPrice = types.Siacoins(1).Div64(1e9)
+	hmMock.settings[good.PublicKey] = good.Settings
+	maxSize := contracts.MaxRenewableContractSize(good.Settings, period)
+	if maxSize >= contracts.MaxContractSize {
+		t.Fatal("expected collateral to limit the cutoff")
+	}
+	amMock.poolInfos = []accounts.QuotaFundInfo{{QuotaName: "default", FundTargetBytes: 1 << 30, Active: 100}}
 
-	// one regular and one full contract, both in the renew window
+	// one contract a sector below the cutoff and one at the cutoff, both in the renew window
 	blockHeight := cmMock.TipState().Index.Height
 	regular := store.addTestContract(t, good.PublicKey, true, types.FileContractID{1})
 	full := store.addTestContract(t, good.PublicKey, true, types.FileContractID{2})
-	store.setContractSize(t, full, contracts.MaxRenewableContractSize(goodSettings, period))
+	// only the revision has the right size, the contract's size is stale
+	store.setRevisionFilesize(t, regular, maxSize-proto.SectorSize)
+	store.setContractSize(t, regular, maxSize)
+	store.setRevisionFilesize(t, full, maxSize)
+	store.setContractSize(t, full, maxSize-proto.SectorSize)
 	for _, fcid := range []types.FileContractID{regular, full} {
 		store.setContractProofHeight(t, fcid, blockHeight+renewWindow)
 		store.setContractExpirationHeight(t, fcid, 9999)
@@ -381,18 +395,21 @@ func TestRenewalFullContract(t *testing.T) {
 	fundTarget, err := cm.ContractFundTarget(context.Background(), good, contracts.MinAllowance)
 	if err != nil {
 		t.Fatal(err)
+	} else if fundTarget.Cmp(contracts.MinAllowance) <= 0 {
+		t.Fatal("expected fund target above the minimum allowance")
 	}
 	for _, call := range calls {
 		switch call.params.Contract.ID {
 		case regular:
-			if !call.params.Allowance.Equals(fundTarget.Mul64(2)) {
-				t.Fatalf("expected allowance %v, got %v", fundTarget.Mul64(2), call.params.Allowance)
+			if call.params.Allowance.Cmp(fundTarget.Mul64(2)) < 0 {
+				t.Fatalf("expected allowance of at least %v, got %v", fundTarget.Mul64(2), call.params.Allowance)
 			} else if call.params.Collateral.IsZero() {
 				t.Fatal("expected collateral for regular contract")
 			}
 		case full:
-			if !call.params.Allowance.Equals(contracts.MinAllowance) {
-				t.Fatalf("expected allowance %v, got %v", contracts.MinAllowance, call.params.Allowance)
+			// allowance includes a random payout salt of at most 2^64 H
+			if call.params.Allowance.Cmp(contracts.MinAllowance) <= 0 || call.params.Allowance.Cmp(contracts.MinAllowance.Add(types.NewCurrency(0, 1))) > 0 {
+				t.Fatalf("expected allowance %v plus salt, got %v", contracts.MinAllowance, call.params.Allowance)
 			} else if !call.params.Collateral.IsZero() {
 				t.Fatalf("expected no collateral, got %v", call.params.Collateral)
 			}

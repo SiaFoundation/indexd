@@ -88,16 +88,6 @@ func (cm *ContractManager) renewContract(ctx context.Context, contract Contract,
 		}
 		duration := proofHeight + proto.ProofWindow - settings.Prices.TipHeight
 
-		// allowance is doubled to allow for two account funding cycles before next refresh
-		allowance, collateral, err := contractFunding(settings, contract.Size, fundTarget.Mul64(2), duration)
-		if err != nil {
-			return fmt.Errorf("failed to calculate contract funding: %w", err)
-		}
-		if contract.Size >= maxRenewableContractSize(settings, period) {
-			// full contracts are replaced, only keep enough allowance for pruning
-			allowance, collateral = minAllowance, types.ZeroCurrency
-		}
-		allowance = withPayoutSalt(allowance)
 		renewCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
 
@@ -108,7 +98,23 @@ func (cm *ContractManager) renewContract(ctx context.Context, contract Contract,
 		defer unlock()
 
 		var res rhp.RPCRenewContractResult
+		var allowance, collateral types.Currency
 		err = cm.rev.WithRevision(renewCtx, lc, func(rev rhp.ContractRevision) (rhp.ContractRevision, proto.Usage, error) {
+			// use the revision's size, it might have changed since the contract was selected
+			size := rev.Revision.Filesize
+
+			// allowance is doubled to allow for two account funding cycles before next refresh
+			var err error
+			allowance, collateral, err = contractFunding(settings, size, fundTarget.Mul64(2), duration)
+			if err != nil {
+				return rhp.ContractRevision{}, proto.Usage{}, fmt.Errorf("failed to calculate contract funding: %w", err)
+			}
+			if size >= maxRenewableContractSize(settings, period) {
+				// full contracts are replaced, only keep enough allowance for pruning
+				allowance, collateral = minAllowance, types.ZeroCurrency
+			}
+			allowance = withPayoutSalt(allowance)
+
 			cappedCollateral := collateral
 			estimatedRenewal, _, err := proto.RenewContract(rev.Revision, settings.Prices, settings.WalletAddress, proto.RPCRenewContractParams{
 				Allowance:   allowance,
