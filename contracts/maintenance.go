@@ -68,6 +68,11 @@ func (cm *ContractManager) performAccountFunding(ctx context.Context, log *zap.L
 		return fmt.Errorf("failed to fetch quotas: %w", err)
 	}
 
+	ms, err := cm.store.MaintenanceSettings()
+	if err != nil {
+		return fmt.Errorf("failed to fetch maintenance settings: %w", err)
+	}
+
 	// fund accounts on all hosts
 	var wg sync.WaitGroup
 	sema := make(chan struct{}, 10)
@@ -100,8 +105,14 @@ loop:
 			// fund accounts
 			if len(contractIDs) > 0 {
 				err := cm.hosts.WithScannedHost(ctx, hostKey, func(host hosts.Host) error {
+					contractIDs, err := cm.preferNonFullContracts(contractIDs, maxRenewableContractSize(host.Settings, ms.Period))
+					if err != nil {
+						log.Error("failed to filter contracts for funding", zap.Error(err))
+						return nil
+					}
+
 					// fund service accounts
-					err := cm.FundServiceAccounts(ctx, host, contractIDs, log)
+					err = cm.FundServiceAccounts(ctx, host, contractIDs, log)
 					if err != nil {
 						log.Debug("failed to fund service accounts", zap.Error(err))
 					}
@@ -137,6 +148,25 @@ loop:
 
 	log.Debug("funding finished", zap.Duration("duration", time.Since(start)))
 	return ctx.Err()
+}
+
+// preferNonFullContracts filters out full contracts since they need their
+// remaining allowance for pruning. If all contracts are full, they are returned
+// in their original order, which is by remaining allowance in descending fashion.
+func (cm *ContractManager) preferNonFullContracts(contractIDs []types.FileContractID, maxSize uint64) ([]types.FileContractID, error) {
+	var nonFull []types.FileContractID
+	for _, contractID := range contractIDs {
+		contract, err := cm.store.Contract(contractID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to fetch contract %v: %w", contractID, err)
+		} else if contract.Size < maxSize {
+			nonFull = append(nonFull, contractID)
+		}
+	}
+	if len(nonFull) == 0 {
+		return contractIDs, nil
+	}
+	return nonFull, nil
 }
 
 // maintenanceLoop performs any background tasks that the contract manager needs

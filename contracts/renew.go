@@ -111,7 +111,10 @@ func (cm *ContractManager) renewContract(ctx context.Context, contract Contract,
 			}
 			if size >= maxRenewableContractSize(settings, period) {
 				// full contracts are replaced, only keep enough allowance for pruning
-				allowance, collateral = minAllowance, types.ZeroCurrency
+				// NOTE: When pruning becomes free, we can set allowance to 0
+				// here and allow for funding accounts with full contracts
+				// again.
+				allowance, collateral = minAllowance.Mul64(2), types.ZeroCurrency
 			}
 			allowance = withPayoutSalt(allowance)
 
