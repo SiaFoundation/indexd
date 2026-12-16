@@ -1126,8 +1126,8 @@ func (s *Store) HostsForPruning() ([]types.PublicKey, error) {
 			CROSS JOIN globals
 			WHERE EXISTS (
 				SELECT 1
-				FROM contracts
-				WHERE host_id = hosts.id AND state IN (0,1) AND renewed_to IS NULL AND good AND next_prune < NOW() AND proof_height > globals.scanned_height
+				FROM contracts c
+				WHERE c.host_id = hosts.id AND `+sqlContractNeedsPruning+`
 			)`)
 		if err != nil {
 			return fmt.Errorf("failed to query hosts for pruning: %w", err)

@@ -8,6 +8,8 @@ type Stats struct {
 	BadContracts uint64 `json:"badContracts"`
 	Renewing     uint64 `json:"renewing"`
 
+	PendingPruneBackfills uint64 `json:"pendingPruneBackfills"`
+
 	ContractTax        types.Currency `json:"contractTax"`
 	LockedAllowance    types.Currency `json:"lockedAllowance"`
 	RemainingAllowance types.Currency `json:"remainingAllowance"`

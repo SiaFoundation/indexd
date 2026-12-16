@@ -397,6 +397,17 @@ func (ts testStore) addPinnedSectors(t testing.TB, hk types.PublicKey, fcid type
 	}
 }
 
+// addTrashedSectors pins sectors to a contract and marks them as lost, which
+// trashes them.
+func (ts testStore) addTrashedSectors(t testing.TB, hk types.PublicKey, fcid types.FileContractID, roots []types.Hash256) {
+	t.Helper()
+
+	ts.addPinnedSectors(t, hk, fcid, roots)
+	if err := ts.MarkSectorsLost(hk, roots); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // resetNextFund resets the next_fund timestamp for all account hosts.
 func (ts testStore) resetNextFund(t testing.TB) {
 	t.Helper()
