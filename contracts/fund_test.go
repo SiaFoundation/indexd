@@ -38,6 +38,7 @@ type accountsManagerMock struct {
 	accountsToFund     []accounts.HostAccount
 	poolsToFund        []accounts.HostPool
 	quotaInfos         []accounts.QuotaFundInfo
+	poolInfos          []accounts.QuotaFundInfo
 	sharingAttachments []accounts.PendingAttachment
 	markedSharing      map[[2]types.PublicKey]bool // (host, pool) keys whose sharing account has been attached
 }
@@ -128,7 +129,9 @@ func (am *accountsManagerMock) MarkSharingPoolsAttached(hk types.PublicKey, atta
 }
 
 func (am *accountsManagerMock) PoolFundingInfo(_ time.Time) ([]accounts.QuotaFundInfo, error) {
-	return nil, nil
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	return slices.Clone(am.poolInfos), nil
 }
 
 func (am *accountsManagerMock) PoolsForFunding(_ types.PublicKey, _ string, _ time.Time, _ int) ([]accounts.HostPool, error) {
