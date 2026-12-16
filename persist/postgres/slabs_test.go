@@ -343,6 +343,21 @@ func TestMarkSlabUnrecoverable(t *testing.T) {
 		t.Fatalf("expected ErrSlabNotFound, got %v", err)
 	}
 
+	// a re-pin that rebinds no sector leaves it unrecoverable, whether it
+	// carries lost sectors or names a host without a good contract
+	lost := slab1
+	lost.Sectors = slices.Clone(slab1.Sectors)
+	lost.Sectors[0].HostKey = types.PublicKey{}
+	badHost := slab1
+	badHost.Sectors = slices.Clone(slab1.Sectors)
+	for i := range badHost.Sectors {
+		badHost.Sectors[i].HostKey = store.addTestHost(t)
+	}
+	for _, params := range []slabs.SlabPinParams{lost, badHost} {
+		store.pinTestSlabs(t, account, params)
+		assertUnrecoverable(slabID1, "shard root mismatch")
+	}
+
 	// re-pinning the exact same slab revives it with a clean repair state
 	if err := store.MarkSlabRepaired(slabID1, false); err != nil {
 		t.Fatal(err)
@@ -364,6 +379,23 @@ func TestMarkSlabUnrecoverable(t *testing.T) {
 	} else if stats.UnrecoverableSlabs != 0 {
 		t.Fatalf("expected 0 unrecoverable slabs, got %d", stats.UnrecoverableSlabs)
 	}
+
+	shared := slabs.PinnedSector{Root: frand.Entropy256(), HostKey: host}
+	bound := slabs.PinnedSector{Root: frand.Entropy256(), HostKey: host}
+	slab3 := newTestSlab(host, shared, bound)
+	ids := store.pinTestSlabs(t, account, slab3, newTestSlab(host, shared), newTestSlab(host, bound))
+	if err := store.MarkSectorsLost(host, []types.Hash256{shared.Root}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if err := store.MarkSlabUnrecoverable(id, "shard root mismatch"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store.pinTestSlabs(t, account, slab3)
+	assertUnrecoverable(ids[0], "")
+	assertUnrecoverable(ids[1], "")
+	assertUnrecoverable(ids[2], "shard root mismatch")
 }
 
 // backdateRecoveryWindow starts the slab's recovery window age ago.
@@ -559,26 +591,43 @@ func TestPinnedSlab(t *testing.T) {
 		}
 	}
 
-	// assert the slab no longer contains the lost sectors
+	// assert the lost sectors are returned with a zero host key
 	slab, err = store.PinnedSlab(account, slabID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected.Sectors = expected.Sectors[10:] // first 10 sectors are lost
+	for i := range expected.Sectors[:10] {
+		expected.Sectors[i].HostKey = types.PublicKey{}
+	}
 	if !reflect.DeepEqual(slab, expected) {
 		t.Fatalf("expected slab %v, got %v", expected, slab)
 	}
 
+	// so another account can pin it as is
+	acc2 := proto.Account{2}
+	store.addTestAccount(t, types.PublicKey(acc2))
+	rePin := slabs.SlabPinParams{Version: slab.Version, EncryptionKey: slab.EncryptionKey, MinShards: slab.MinShards, Sectors: slab.Sectors}
+	if ids, err := store.PinSlabs(acc2, time.Time{}, rePin); err != nil {
+		t.Fatal(err)
+	} else if ids[0] != slabID {
+		t.Fatalf("expected slab %v, got %v", slabID, ids[0])
+	}
+
 	// mark the remaining sectors as lost
-	for i := range slab.Sectors {
-		if err := store.MarkSectorsLost(slab.Sectors[i].HostKey, []types.Hash256{slab.Sectors[i].Root}); err != nil {
+	for _, sector := range slab.Sectors[10:] {
+		if err := store.MarkSectorsLost(sector.HostKey, []types.Hash256{sector.Root}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	_, err = store.PinnedSlab(account, slabID)
-	if !errors.Is(err, slabs.ErrUnrecoverable) {
-		t.Fatalf("expected ErrUnrecoverable, got %v", err)
+	// a slab with every sector lost is still returned
+	for i := range expected.Sectors {
+		expected.Sectors[i].HostKey = types.PublicKey{}
+	}
+	if slab, err := store.PinnedSlab(account, slabID); err != nil {
+		t.Fatal(err)
+	} else if !reflect.DeepEqual(slab, expected) {
+		t.Fatalf("expected slab %v, got %v", expected, slab)
 	}
 }
 

@@ -176,7 +176,9 @@ func (m *Manager) PinSpaceSlabs(account proto.Account, key types.PublicKey, next
 			return nil, fmt.Errorf("%w: slab %d: %w", slabs.ErrInvalidPinParams, i, err)
 		}
 		for _, sector := range slab.Sectors {
-			if err := validatePublicKey("host", sector.HostKey); err != nil {
+			if sector.HostKey == (types.PublicKey{}) {
+				continue
+			} else if err := validatePublicKey("host", sector.HostKey); err != nil {
 				return nil, fmt.Errorf("%w: slab %d: %w", slabs.ErrInvalidPinParams, i, err)
 			}
 		}

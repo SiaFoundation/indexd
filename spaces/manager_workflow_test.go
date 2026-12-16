@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -144,6 +145,17 @@ func TestManagerClientWorkflow(t *testing.T) {
 	}
 	if ids, err := m.PinSpaceSlabs(writer, key, time.Now().Add(time.Hour), params, params2); err != nil || len(ids) != 2 || ids[0] != params.Digest() || ids[1] != params2.Digest() {
 		t.Fatalf("pinning space slab: %v, %v", ids, err)
+	}
+	// a lost sector has a zero host key, which only an existing slab accepts
+	lost := params
+	lost.Sectors = slices.Clone(params.Sectors)
+	lost.Sectors[0].HostKey = types.PublicKey{}
+	if ids, err := m.PinSpaceSlabs(writer, key, time.Now().Add(time.Hour), lost); err != nil || len(ids) != 1 || ids[0] != params.Digest() {
+		t.Fatalf("pinning space slab with a lost sector: %v, %v", ids, err)
+	}
+	lost.EncryptionKey = frand.Entropy256()
+	if _, err := m.PinSpaceSlabs(writer, key, time.Now().Add(time.Hour), lost); !errors.Is(err, slabs.ErrInvalidPinParams) {
+		t.Fatalf("expected %v, got %v", slabs.ErrInvalidPinParams, err)
 	}
 	dataKey, metadataKey := frand.Entropy256(), frand.Entropy256()
 	writerSeed := [32]byte(writerSpaceKey[:32])
