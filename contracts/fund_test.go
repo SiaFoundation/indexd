@@ -232,7 +232,12 @@ func TestPerformAccountFunding(t *testing.T) {
 	store.setContractRemainingAllowance(t, c1, types.Siacoins(1))
 	store.setContractRemainingAllowance(t, c2, types.Siacoins(2))
 
-	// add h2 with one contract
+	// add a full contract to h1, should not be used for funding
+	full := store.addTestContract(t, hk1, true, types.FileContractID{7})
+	store.setContractRemainingAllowance(t, full, types.Siacoins(3))
+	store.setContractSize(t, full, contracts.MaxContractSize)
+
+	// add h2
 	hk2 := types.PublicKey{2}
 	h2 := hosts.Host{
 		PublicKey: hk2,
@@ -244,6 +249,12 @@ func TestPerformAccountFunding(t *testing.T) {
 
 	c3 := store.addTestContract(t, hk2, true, types.FileContractID{3})
 	store.setContractRemainingAllowance(t, c3, types.Siacoins(1))
+
+	// h2 only has full contracts, the one with more allowance should be used first
+	c8 := store.addTestContract(t, hk2, true, types.FileContractID{8})
+	store.setContractRemainingAllowance(t, c8, types.Siacoins(2))
+	store.setContractSize(t, c3, contracts.MaxContractSize)
+	store.setContractSize(t, c8, contracts.MaxContractSize)
 
 	// add h3, which is unusable
 	hk3 := types.PublicKey{3}
@@ -309,6 +320,8 @@ func TestPerformAccountFunding(t *testing.T) {
 	}
 	if call1.host.PublicKey != hk1 {
 		t.Fatal("unexpected host key")
+	} else if len(call1.contractIDs) != 2 {
+		t.Fatalf("expected 2 contracts, got %d", len(call1.contractIDs))
 	} else if call1.contractIDs[0] != (types.FileContractID{2}) {
 		t.Fatal("unexpected contract ID")
 	} else if call1.contractIDs[1] != (types.FileContractID{1}) {
@@ -316,8 +329,8 @@ func TestPerformAccountFunding(t *testing.T) {
 	}
 	if call2.host.PublicKey != hk2 {
 		t.Fatal("unexpected host key")
-	} else if call2.contractIDs[0] != (types.FileContractID{3}) {
-		t.Fatal("unexpected contract ID")
+	} else if !slices.Equal(call2.contractIDs, []types.FileContractID{c8, c3}) {
+		t.Fatalf("unexpected contract IDs %v", call2.contractIDs)
 	}
 
 	// verify no call was made for the pool host

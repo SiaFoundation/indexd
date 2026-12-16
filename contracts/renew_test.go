@@ -408,8 +408,9 @@ func TestRenewalFullContract(t *testing.T) {
 			}
 		case full:
 			// allowance includes a random payout salt of at most 2^64 H
-			if call.params.Allowance.Cmp(contracts.MinAllowance) <= 0 || call.params.Allowance.Cmp(contracts.MinAllowance.Add(types.NewCurrency(0, 1))) > 0 {
-				t.Fatalf("expected allowance %v plus salt, got %v", contracts.MinAllowance, call.params.Allowance)
+			expected := contracts.MinAllowance.Mul64(2)
+			if call.params.Allowance.Cmp(expected) <= 0 || call.params.Allowance.Cmp(expected.Add(types.NewCurrency(0, 1))) > 0 {
+				t.Fatalf("expected allowance %v plus salt, got %v", expected, call.params.Allowance)
 			} else if !call.params.Collateral.IsZero() {
 				t.Fatalf("expected no collateral, got %v", call.params.Collateral)
 			}
