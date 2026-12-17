@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -627,6 +629,15 @@ func TestContractsForPruning(t *testing.T) {
 	// add contracts for h2
 	addContract(hk2, types.FileContractID{7}, types.NewCurrency64(1), 100, contracts.ContractStateActive, true, now) // ok
 
+	addContract(hk2, types.FileContractID{8}, types.NewCurrency64(1), 100, contracts.ContractStateActive, true, now) // no trashed sectors
+
+	// trash a sector on every contract except contract 8
+	for i := range byte(7) {
+		if err := store.AddSectorTrash(types.FileContractID{i + 1}, []types.Hash256{{1}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// assert contracts for pruning for h1
 	contractIDs, err := store.ContractsForPruning(hk1)
 	if err != nil {
@@ -700,14 +711,14 @@ func TestPrunableContractRoots(t *testing.T) {
 	slabID := slabIDs[0]
 
 	// freshly pinned slabs shouldn't have prunable roots
-	if indices, err := store.PrunableContractRoots(fcid1, roots[:2]); err != nil {
+	if prunable, err := store.PrunableContractRoots(fcid1, roots[:2]); err != nil {
 		t.Fatal(err)
-	} else if len(indices) != 0 {
-		t.Fatalf("unexpected prunable indices, %+v", indices)
-	} else if indices, err := store.PrunableContractRoots(fcid2, roots[2:]); err != nil {
+	} else if len(prunable) != 0 {
+		t.Fatalf("unexpected prunable roots, %+v", prunable)
+	} else if prunable, err := store.PrunableContractRoots(fcid2, roots[2:]); err != nil {
 		t.Fatal(err)
-	} else if len(indices) != 0 {
-		t.Fatalf("unexpected prunable indices, %+v", indices)
+	} else if len(prunable) != 0 {
+		t.Fatalf("unexpected prunable roots, %+v", prunable)
 	}
 
 	// unpinned sectors on another host are prunable
@@ -733,14 +744,14 @@ func TestPrunableContractRoots(t *testing.T) {
 
 	// assert there are still no prunable roots for either contract after
 	// pinning
-	if indices, err := store.PrunableContractRoots(fcid1, roots[:2]); err != nil {
+	if prunable, err := store.PrunableContractRoots(fcid1, roots[:2]); err != nil {
 		t.Fatal(err)
-	} else if len(indices) != 0 {
-		t.Fatalf("unexpected prunable indices, %+v", indices)
-	} else if indices, err := store.PrunableContractRoots(fcid2, roots[2:]); err != nil {
+	} else if len(prunable) != 0 {
+		t.Fatalf("unexpected prunable roots, %+v", prunable)
+	} else if prunable, err := store.PrunableContractRoots(fcid2, roots[2:]); err != nil {
 		t.Fatal(err)
-	} else if len(indices) != 0 {
-		t.Fatalf("unexpected prunable indices, %+v", indices)
+	} else if len(prunable) != 0 {
+		t.Fatalf("unexpected prunable roots, %+v", prunable)
 	}
 
 	// sectors pinned to another contract are prunable, even on the same host
@@ -772,6 +783,80 @@ func TestPrunableContractRoots(t *testing.T) {
 	} else if len(prunable) != 1 || prunable[0] != roots[3] {
 		t.Fatalf("unexpected prunable roots, %+v", prunable)
 	}
+
+	assertTrashed := func(n int64) {
+		t.Helper()
+		if stats, err := store.SectorStats(); err != nil {
+			t.Fatal(err)
+		} else if stats.Trashed != n {
+			t.Fatalf("expected %d trashed sectors, got %d", n, stats.Trashed)
+		}
+	}
+
+	// assert deleting the slab only trashed its sectors on their contracts
+	if trash := store.contractTrash(t, fcid1); len(trash) != 1 {
+		t.Fatalf("unexpected trash on contract 1: %v", trash)
+	} else if _, ok := trash[roots[1]]; !ok {
+		t.Fatalf("unexpected trash on contract 1: %v", trash)
+	} else if trash := store.contractTrash(t, fcid2); len(trash) != 1 {
+		t.Fatalf("unexpected trash on contract 2: %v", trash)
+	} else if _, ok := trash[roots[3]]; !ok {
+		t.Fatalf("unexpected trash on contract 2: %v", trash)
+	}
+	assertTrashed(2)
+
+	// unpinning a sector twice keeps a single trash entry
+	if err := store.MarkSectorsLost(hk1, roots[:1]); err != nil {
+		t.Fatal(err)
+	} else if err := store.PinSectors(fcid1, roots[:1]); err != nil {
+		t.Fatal(err)
+	} else if err := store.MarkSectorsLost(hk1, roots[:1]); err != nil {
+		t.Fatal(err)
+	} else if trash := store.contractTrash(t, fcid1); len(trash) != 2 {
+		t.Fatalf("expected 2 trashed sectors on contract 1, got %v", trash)
+	}
+	assertTrashed(3)
+
+	// deleting the oldest root's trash only removes its entry
+	if trash, err := store.ContractSectorTrash(fcid1, math.MaxInt64, 1); err != nil {
+		t.Fatal(err)
+	} else if id, ok := trash[roots[1]]; len(trash) != 1 || !ok {
+		t.Fatalf("expected root 1, got %v", trash)
+	} else if err := store.DeleteSectorTrash(fcid1, []int64{id}); err != nil {
+		t.Fatal(err)
+	} else if trash := store.contractTrash(t, fcid1); len(trash) != 1 {
+		t.Fatalf("expected 1 trashed sector on contract 1, got %v", trash)
+	}
+	assertTrashed(2)
+
+	// trashing a root again during a walk gives it a new ID, so deleting
+	// the walk's trash keeps it
+	if trash := store.contractTrash(t, fcid1); len(trash) != 1 {
+		t.Fatalf("expected 1 trashed sector on contract 1, got %v", trash)
+	} else if err := store.AddSectorTrash(fcid1, slices.Collect(maps.Keys(trash))); err != nil {
+		t.Fatal(err)
+	} else if err := store.DeleteSectorTrash(fcid1, slices.Collect(maps.Values(trash))); err != nil {
+		t.Fatal(err)
+	} else if retrashed := store.contractTrash(t, fcid1); len(retrashed) != 1 || maps.Equal(trash, retrashed) {
+		t.Fatalf("expected the trash entry to survive with a new ID, got %v", retrashed)
+	}
+	assertTrashed(2)
+
+	// renew the contract and assert the trash moved to the renewed contract
+	renewedTo := types.FileContractID{4}
+	if err := store.AddRenewedContract(fcid1, renewedTo, newTestRevision(hk1), types.ZeroCurrency, types.ZeroCurrency, proto.Usage{}); err != nil {
+		t.Fatal(err)
+	} else if trash := store.contractTrash(t, fcid1); len(trash) != 0 {
+		t.Fatalf("expected no trash on the original contract, got %v", trash)
+	} else if trash := store.contractTrash(t, renewedTo); len(trash) != 1 {
+		t.Fatalf("expected 1 trashed sector on the renewed contract, got %v", trash)
+	}
+
+	// delete the renewed contract and assert its trash is deleted with it
+	if err := store.DeleteContract(renewedTo); err != nil {
+		t.Fatal(err)
+	}
+	assertTrashed(1)
 }
 
 func TestPruneExpiredContractElements(t *testing.T) {
@@ -2597,6 +2682,16 @@ func (s *Store) addTestContract(t testing.TB, hk types.PublicKey, fcids ...types
 		t.Fatal(err)
 	}
 	return fcid
+}
+
+// contractTrash returns the contract's trash.
+func (s *Store) contractTrash(t testing.TB, contractID types.FileContractID) map[types.Hash256]int64 {
+	t.Helper()
+	trash, err := s.ContractSectorTrash(contractID, math.MaxInt64, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return trash
 }
 
 func newTestRevision(hk types.PublicKey) types.V2FileContract {
