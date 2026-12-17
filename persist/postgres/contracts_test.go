@@ -1021,19 +1021,19 @@ func TestPruneContractSectorsMap(t *testing.T) {
 	assertContracts([]types.FileContractID{c1, c2, c3})
 
 	// prune with a buffer of 3, should not prune anything
-	if err := store.PruneContractSectorsMap(3); err != nil {
+	if err := store.PruneContractSectorsMap(t.Context(), 3); err != nil {
 		t.Fatal(err)
 	}
 	assertContracts([]types.FileContractID{c1, c2, c3})
 
 	// prune with a buffer of 1, should prune c1 and c2
-	if err := store.PruneContractSectorsMap(1); err != nil {
+	if err := store.PruneContractSectorsMap(t.Context(), 1); err != nil {
 		t.Fatal(err)
 	}
 	assertContracts([]types.FileContractID{c3})
 
 	// prune with a buffer of 0 to prune c3 too
-	if err := store.PruneContractSectorsMap(0); err != nil {
+	if err := store.PruneContractSectorsMap(t.Context(), 0); err != nil {
 		t.Fatal(err)
 	}
 	assertContracts([]types.FileContractID{})
@@ -1051,6 +1051,80 @@ func TestPruneContractSectorsMap(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestPruneContractSectorsMapBatches asserts that sectors are pruned across
+// multiple batches and that locked sectors are left for the next call.
+func TestPruneContractSectorsMapBatches(t *testing.T) {
+	store := initPostgres(t, zaptest.NewLogger(t).Named("postgres"))
+
+	// add a contract, the test revision expires at height 800
+	hk := store.addTestHost(t)
+	store.addTestContract(t, hk)
+	setScannedHeight(t, store, 800)
+
+	// pin enough sectors for multiple batches
+	const n = 2500
+	if err := store.transaction(func(ctx context.Context, tx *txn) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO sectors (sector_root, host_id, contract_sectors_map_id, next_integrity_check)
+			SELECT sha256(i::text::bytea), c.host_id, csm.id, NOW()
+			FROM generate_series(1, $1::int) i, contract_sectors_map csm
+			INNER JOIN contracts c ON c.contract_id = csm.contract_id`, n); err != nil {
+			return err
+		}
+		return incrementNumPinnedSectors(ctx, tx, n)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	assertPruned := func(pinned, maps int64) {
+		t.Helper()
+		var gotPinned, gotMaps int64
+		if err := store.pool.QueryRow(t.Context(), `SELECT
+			(SELECT COUNT(*) FROM sectors WHERE contract_sectors_map_id IS NOT NULL),
+			(SELECT COUNT(*) FROM contract_sectors_map)`).Scan(&gotPinned, &gotMaps); err != nil {
+			t.Fatal(err)
+		} else if gotPinned != pinned || gotMaps != maps {
+			t.Fatalf("expected %d pinned sectors and %d maps, got %d and %d", pinned, maps, gotPinned, gotMaps)
+		}
+		stats, err := store.SectorStats()
+		if err != nil {
+			t.Fatal(err)
+		} else if stats.Pinned != pinned || stats.Unpinnable != n-pinned {
+			t.Fatalf("unexpected stats: %d pinned, %d unpinnable", stats.Pinned, stats.Unpinnable)
+		}
+	}
+	assertPruned(n, 1)
+
+	// a cancelled context stops pruning
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := store.PruneContractSectorsMap(ctx, 0); !errors.Is(err, context.Canceled) {
+		t.Fatal("expected context.Canceled, got", err)
+	}
+	assertPruned(n, 1)
+
+	// lock a sector, pruning must not wait for it
+	tx, err := store.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(t.Context(), `SELECT 1 FROM sectors ORDER BY id LIMIT 1 FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	} else if err := store.PruneContractSectorsMap(t.Context(), 0); err != nil {
+		t.Fatal(err)
+	}
+	assertPruned(1, 1)
+
+	// the next call prunes the rest
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	} else if err := store.PruneContractSectorsMap(t.Context(), 0); err != nil {
+		t.Fatal(err)
+	}
+	assertPruned(0, 0)
 }
 
 // TestPruneContractSectorsMapDetachesHost asserts that pruning the sectors of
@@ -1134,7 +1208,7 @@ func TestPruneContractSectorsMapDetachesHost(t *testing.T) {
 
 	// advance past the expiration height plus the prune buffer and prune
 	setScannedHeight(t, store, 836)
-	if err := store.PruneContractSectorsMap(36); err != nil {
+	if err := store.PruneContractSectorsMap(t.Context(), 36); err != nil {
 		t.Fatal(err)
 	}
 

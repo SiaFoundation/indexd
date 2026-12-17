@@ -146,6 +146,20 @@ func (cm *ContractManager) maintenanceLoop(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 
+	// expired contract sectors loop, separate since it can take hours
+	wg.Go(func() {
+		t := time.NewTicker(cm.maintenanceFrequency)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			logError(cm.store.PruneContractSectorsMap(ctx, cm.expiredContractSectorsPruneBuffer), log.Named("expiredsectors"))
+		}
+	})
+
 	// account funding loop
 	wg.Go(func() {
 		t := time.NewTicker(cm.maintenanceFrequency)

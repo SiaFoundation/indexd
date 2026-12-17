@@ -1130,6 +1130,50 @@ func TestProcessActions(t *testing.T) {
 	assert(1, 1)
 }
 
+type blockingPruneStore struct {
+	testStore
+	started chan struct{}
+	release chan struct{}
+}
+
+func (s *blockingPruneStore) PruneContractSectorsMap(ctx context.Context, maxBlocksSinceExpiry uint64) error {
+	s.started <- struct{}{}
+	select {
+	case <-s.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// TestPruneExpiredSectorsLoop asserts that expired contract sectors are pruned
+// in the background without blocking ProcessActions.
+func TestPruneExpiredSectorsLoop(t *testing.T) {
+	store := &blockingPruneStore{
+		testStore: newTestStore(t),
+		started:   make(chan struct{}),
+		release:   make(chan struct{}),
+	}
+	cm, err := contracts.NewManager(types.GeneratePrivateKey(), newAccountsManagerMock(), nil, newChainManagerMock(), store, nil, nil, nil, contracts.NewContractLocker(), newHostManagerMock(store.testStore), &syncerMock{}, &walletMock{},
+		contracts.WithMaintenanceFrequency(50*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cm.Close()
+
+	<-store.started
+	if err := cm.ProcessActions(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	// pruning runs again and is interrupted by Close
+	store.release <- struct{}{}
+	<-store.started
+	if err := cm.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestApplyRevertRenewedTo(t *testing.T) {
 	cm := contracts.NewTestContractManager(types.PublicKey{}, nil, nil, nil, nil, nil, nil, nil, contracts.NewContractLocker(), nil, nil, nil)
 

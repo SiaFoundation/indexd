@@ -644,86 +644,98 @@ const sqlSkipSectorTrash = `SET LOCAL indexd.skip_sector_trash = 'on'`
 // lost once it has no host, and cause the host to be blamed by
 // [Store.MarkSectorsLost] when it reports the sector missing on a subsequent
 // re-pin attempt.
-func (s *Store) PruneContractSectorsMap(maxBlocksSinceExpiry uint64) error {
-	return s.transaction(func(ctx context.Context, tx *txn) error {
-		// fetch rows to prune
-		var toPrune []int64
+//
+// Sectors are pruned in small batches to avoid holding locks for long. Locked
+// sectors are skipped and left for the next call.
+func (s *Store) PruneContractSectorsMap(ctx context.Context, maxBlocksSinceExpiry uint64) error {
+	var expired []int64
+	if err := s.transaction(func(ctx context.Context, tx *txn) error {
 		rows, err := tx.Query(ctx, `
-			WITH current_height AS (
-				SELECT scanned_height FROM global_settings
-			)
 			SELECT csm.id
 			FROM contract_sectors_map csm
-			CROSS JOIN current_height
 			INNER JOIN contracts c ON csm.contract_id = c.contract_id
-			WHERE current_height.scanned_height >= c.expiration_height + $1
+			CROSS JOIN global_settings gs
+			WHERE gs.scanned_height >= c.expiration_height + $1
 		`, maxBlocksSinceExpiry)
 		if err != nil {
 			return fmt.Errorf("failed to query contract_sectors_map for pruning: %w", err)
 		}
-		defer rows.Close()
+		expired, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+		return err
+	}); err != nil {
+		return err
+	}
 
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				return fmt.Errorf("failed to scan contract_sectors_map id: %w", err)
+	const batchSize = 1000
+	for _, contractMapID := range expired {
+		start := time.Now()
+		var cursor, total int64
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			toPrune = append(toPrune, id)
+			pruned, next, err := s.pruneContractSectorsBatch(contractMapID, cursor, batchSize)
+			if err != nil {
+				return fmt.Errorf("failed to prune contract sectors: %w", err)
+			} else if pruned == 0 {
+				break
+			}
+			cursor = next
+			total += pruned
 		}
-		if rows.Err() != nil {
-			return fmt.Errorf("failed to iterate over contract_sectors_map rows: %w", rows.Err())
-		} else if len(toPrune) == 0 {
-			return nil
-		}
+		s.log.Debug("pruned contract sectors", zap.Int64("contractMapID", contractMapID), zap.Int64("sectors", total), zap.Duration("elapsed", time.Since(start)))
+	}
+	return nil
+}
 
-		s.log.Debug("pruning contract sectors map", zap.Uint64("maxBlocksSinceExpiry", maxBlocksSinceExpiry), zap.Int("toPrune", len(toPrune)))
-
+// pruneContractSectorsBatch detaches up to 'limit' sectors with an ID greater
+// than 'cursor' from the contract and its host. If there are none left, the
+// contract is removed from the contract_sectors_map.
+func (s *Store) pruneContractSectorsBatch(contractMapID, cursor int64, limit int) (pruned, next int64, err error) {
+	err = s.transaction(func(ctx context.Context, tx *txn) error {
 		if _, err := tx.Exec(ctx, sqlSkipSectorTrash); err != nil {
 			return err
 		}
-		updateBatch := &pgx.Batch{}
-		pruneBatch := &pgx.Batch{}
-		for _, id := range toPrune {
-			updateBatch.Queue(`
-				UPDATE sectors s
+		if err := tx.QueryRow(ctx, `
+			WITH batch AS (
+				SELECT id FROM sectors
+				WHERE contract_sectors_map_id = $1 AND id > $2
+				ORDER BY id LIMIT $3
+				FOR UPDATE SKIP LOCKED
+			), updated AS (
+				UPDATE sectors
 				SET contract_sectors_map_id = NULL, host_id = NULL, consecutive_failed_checks = 0
-				WHERE s.contract_sectors_map_id = $1
-			`, id)
+				WHERE id IN (SELECT id FROM batch)
+				RETURNING id
+			)
+			SELECT COUNT(*), COALESCE(MAX(id), 0) FROM updated
+		`, contractMapID, cursor, limit).Scan(&pruned, &next); err != nil {
+			return fmt.Errorf("failed to update sectors table: %w", err)
+		}
 
-			// prune the rows
-			pruneBatch.Queue(`
-				DELETE FROM contract_sectors_map csm
-				WHERE csm.id = $1
-			`, id)
+		if pruned == 0 {
+			// sectors that were skipped still reference the map
+			if _, err := tx.Exec(ctx, `
+				DELETE FROM contract_sectors_map
+				WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM sectors WHERE contract_sectors_map_id = $1)
+			`, contractMapID); err != nil {
+				return fmt.Errorf("failed to prune contract_sectors_map: %w", err)
+			}
+			return nil
 		}
 
 		// the sectors go straight from pinned to unpinnable, so neither the
 		// global nor the per-host unpinned counters are affected. They are also
 		// not counted as lost since the data wasn't lost by a host but by the
 		// contract expiring, and it can still be restored by a migration.
-		var totalUnpinnable int64
-		res := tx.SendBatch(ctx, updateBatch)
-		for range toPrune {
-			ct, err := res.Exec()
-			if err != nil {
-				res.Close()
-				return fmt.Errorf("failed to update sectors table: %w", err)
-			}
-			totalUnpinnable += ct.RowsAffected()
-		}
-		if err := res.Close(); err != nil {
-			return err
-		} else if err := incrementNumPinnedSectors(ctx, tx, -totalUnpinnable); err != nil {
+		if err := incrementNumPinnedSectors(ctx, tx, -pruned); err != nil {
 			return fmt.Errorf("failed to update number of pinned sectors: %w", err)
-		} else if err := incrementNumUnpinnableSectors(ctx, tx, totalUnpinnable); err != nil {
+		} else if err := incrementNumUnpinnableSectors(ctx, tx, pruned); err != nil {
 			return fmt.Errorf("failed to update number of unpinnable sectors: %w", err)
-		}
-
-		if err := tx.SendBatch(ctx, pruneBatch).Close(); err != nil {
-			return fmt.Errorf("failed to prune contract_sectors_map: %w", err)
 		}
 		return nil
 	})
+	return
 }
 
 func (tx *updateTx) ContractElements() ([]types.V2FileContractElement, error) {
