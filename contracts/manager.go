@@ -145,7 +145,7 @@ type (
 		AddSectorTrash(contractID types.FileContractID, roots []types.Hash256) error
 		PrunableContractRoots(contractID types.FileContractID, roots []types.Hash256) ([]types.Hash256, error)
 		PruneExpiredContractElements(maxBlocksSinceExpiry uint64) error
-		PruneContractSectorsMap(maxBlocksSinceExpiry uint64) error
+		PruneContractSectorsMap(ctx context.Context, maxBlocksSinceExpiry uint64) error
 		RejectPendingContracts(maxFormation time.Time) error
 		ScheduleAccountForFunding(hostKey types.PublicKey, account proto.Account) error
 		UnpinnedSectors(hostKey types.PublicKey, limit int) ([]types.Hash256, error)

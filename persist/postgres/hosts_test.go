@@ -1604,7 +1604,7 @@ func TestHostUnpinnedSectors(t *testing.T) {
 		return tx.UpdateLastScannedIndex(types.ChainIndex{Height: 11})
 	}); err != nil {
 		t.Fatal(err)
-	} else if err := db.PruneContractSectorsMap(0); err != nil {
+	} else if err := db.PruneContractSectorsMap(t.Context(), 0); err != nil {
 		t.Fatal(err)
 	}
 

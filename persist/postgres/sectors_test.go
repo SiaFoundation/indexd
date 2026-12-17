@@ -2406,7 +2406,7 @@ func TestUnhealthySlabs(t *testing.T) {
 	}
 
 	// prune expired contract
-	err = store.PruneContractSectorsMap(0)
+	err = store.PruneContractSectorsMap(t.Context(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
