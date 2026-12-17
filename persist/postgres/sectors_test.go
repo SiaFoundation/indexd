@@ -168,6 +168,7 @@ func TestMigrateSector(t *testing.T) {
 			if err := store.RecordSlabMigrated(slabID); err != nil {
 				t.Fatal(err)
 			}
+			store.drainSlabEvents(t)
 		}
 
 		afterUploadedAt := store.sectorUploadedAt(t, root)
@@ -291,6 +292,7 @@ func TestRecordSlabMigrated(t *testing.T) {
 	if err := store.RecordSlabMigrated(slabIDs[0]); err != nil {
 		t.Fatal(err)
 	}
+	store.drainSlabEvents(t)
 	store.publishEvents(t)
 	if events, err := store.ListSpaceObjects(account, spaceKey, cursor, 10); err != nil || len(events) != 1 || events[0].Key != so.ID() || events[0].Deleted || events[0].Object == nil {
 		t.Fatalf("unexpected migrated space events: %+v, %v", events, err)
@@ -316,7 +318,7 @@ func TestRecordSlabMigrated(t *testing.T) {
 		t.Fatalf("expected updated_at to be updated, got %v", updatedAt)
 	}
 
-	// unknown slab is a no-op
+	// an unknown slab is accepted
 	if err := store.RecordSlabMigrated(slabs.SlabID(frand.Entropy256())); err != nil {
 		t.Fatal(err)
 	}

@@ -61,6 +61,9 @@ type (
 	ObjectEvent struct {
 		Key     types.Hash256 `json:"key"`
 		Deleted bool          `json:"deleted"`
+		// Unrecoverable reports whether any of the object's slabs is
+		// unrecoverable at the time the event is read.
+		Unrecoverable bool `json:"unrecoverable"`
 		// UpdatedAt is the event's position in the stream rather than the time
 		// the object was last modified, which the object itself carries.
 		UpdatedAt time.Time `json:"updatedAt"`
@@ -76,6 +79,9 @@ type (
 		// Blocked is set when the object is on the blocklist. Its slabs
 		// cannot be fetched, but it can be deleted unless held.
 		Blocked bool `json:"blocked"`
+		// Unrecoverable reports whether any of the object's slabs is
+		// unrecoverable at the time the event is read.
+		Unrecoverable bool `json:"unrecoverable"`
 		// UpdatedAt is the event's position in the stream. The nested object's
 		// UpdatedAt records when the object was last modified.
 		UpdatedAt time.Time `json:"updatedAt"`
