@@ -1137,7 +1137,11 @@ type blockingPruneStore struct {
 }
 
 func (s *blockingPruneStore) PruneContractSectorsMap(ctx context.Context, maxBlocksSinceExpiry uint64) error {
-	s.started <- struct{}{}
+	select {
+	case s.started <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	select {
 	case <-s.release:
 		return nil
