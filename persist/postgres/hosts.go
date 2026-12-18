@@ -639,7 +639,9 @@ WITH computed AS (
 )
 UPDATE hosts
 SET
- 	recent_uptime = recent_uptime * decay_factor,
+	-- the time since a successful scan counts as uptime, the host might only
+	-- just have gone offline
+	recent_uptime = recent_uptime * decay_factor + CASE WHEN consecutive_failed_scans = 0 THEN 1 - decay_factor ELSE 0 END,
 	consecutive_failed_scans = consecutive_failed_scans + 1,
 	scans = scans + 1,
 	scans_failed = scans_failed + 1,
@@ -677,7 +679,8 @@ WITH computed AS (
 )
 UPDATE hosts
 SET
-	recent_uptime = 1 * (1 - decay_factor) + recent_uptime * decay_factor,
+	-- the time since a failed scan counts as downtime
+	recent_uptime = recent_uptime * decay_factor + CASE WHEN consecutive_failed_scans = 0 THEN 1 - decay_factor ELSE 0 END,
 	consecutive_failed_scans = 0,
 	scans = scans + 1,
 	last_successful_scan = STATEMENT_TIMESTAMP(),
