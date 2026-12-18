@@ -1934,14 +1934,14 @@ func TestHostsRecentUptime(t *testing.T) {
 		t.Helper()
 		if up {
 			for range n {
-				_, err1 := db.pool.Exec(t.Context(), `UPDATE hosts SET consecutive_failed_scans = 0, last_failed_scan = '0001-01-01 00:00:00+00'::timestamptz, last_successful_scan = NOW() - INTERVAL '24 hours'`)
+				_, err1 := db.pool.Exec(t.Context(), `UPDATE hosts SET consecutive_failed_scans = 0, last_failed_scan = '0001-01-01 00:00:00+00'::timestamptz, last_successful_scan = NOW() - INTERVAL '24 hours', next_scan = NOW()`)
 				if err := errors.Join(err1, db.UpdateHostScan(hk, newTestHostSettings(hk), geoip.Location{}, true, time.Time{})); err != nil {
 					t.Fatal(err)
 				}
 			}
 		} else {
 			for range n {
-				_, err1 := db.pool.Exec(t.Context(), `UPDATE hosts SET consecutive_failed_scans = 1, last_successful_scan = '0001-01-01 00:00:00+00'::timestamptz, last_failed_scan = NOW() - INTERVAL '24 hours'`)
+				_, err1 := db.pool.Exec(t.Context(), `UPDATE hosts SET consecutive_failed_scans = 1, last_successful_scan = '0001-01-01 00:00:00+00'::timestamptz, last_failed_scan = NOW() - INTERVAL '24 hours', next_scan = NOW()`)
 				if err := errors.Join(err1, db.UpdateHostScan(hk, proto4.HostSettings{}, geoip.Location{}, false, time.Time{})); err != nil {
 					t.Fatal(err)
 				}
@@ -2066,6 +2066,15 @@ func TestHostsRecentUptimeTransitions(t *testing.T) {
 	assertUptime(scan(true), want)
 	want = 1 - decay + want*decay
 	assertUptime(scan(true), want)
+
+	// the time past the scheduled scan isn't counted
+	want = 1 - decay + want*decay
+	assertUptime(scan(false), want)
+	if _, err := db.pool.Exec(t.Context(), `UPDATE hosts SET last_successful_scan = last_successful_scan - INTERVAL '7 days', last_failed_scan = last_failed_scan - INTERVAL '7 days', next_scan = next_scan - INTERVAL '7 days'`); err != nil {
+		t.Fatal(err)
+	}
+	want *= decay
+	assertUptime(scan(true), want)
 }
 
 // TestUpdateHostScanConcurrent asserts that concurrent scan updates for the
@@ -2092,7 +2101,7 @@ func TestUpdateHostScanConcurrent(t *testing.T) {
 			var prevScan time.Time
 			if err := db.pool.QueryRow(t.Context(), `
 				UPDATE hosts
-				SET recent_uptime = $1, consecutive_failed_scans = $2, last_failed_scan = NOW() - INTERVAL '24 hours'
+				SET recent_uptime = $1, consecutive_failed_scans = $2, last_failed_scan = NOW() - INTERVAL '24 hours', next_scan = NOW() + INTERVAL '1 hour'
 				WHERE public_key = $3
 				RETURNING last_failed_scan`, initialUptime, tt.prevFailures, sqlPublicKey(hk)).Scan(&prevScan); err != nil {
 				t.Fatal(err)

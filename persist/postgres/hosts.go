@@ -631,7 +631,8 @@ WITH computed AS (
 			CASE
 				WHEN GREATEST(last_failed_scan, last_successful_scan) IS NULL
 				THEN 0
-				ELSE EXTRACT(EPOCH FROM (STATEMENT_TIMESTAMP() - GREATEST(last_successful_scan, last_failed_scan)))
+				-- time past the scheduled scan is our delay, not the host's
+				ELSE GREATEST(0, EXTRACT(EPOCH FROM (LEAST(STATEMENT_TIMESTAMP(), next_scan) - GREATEST(last_successful_scan, last_failed_scan))))
 			END AS elapsed_time
 		FROM hosts
 		WHERE public_key = $1
@@ -671,7 +672,8 @@ WITH computed AS (
 			CASE
 				WHEN GREATEST(last_failed_scan, last_successful_scan) IS NULL
 				THEN 0
-				ELSE EXTRACT(EPOCH FROM (STATEMENT_TIMESTAMP() - GREATEST(last_successful_scan, last_failed_scan)))
+				-- time past the scheduled scan is our delay, not the host's
+				ELSE GREATEST(0, EXTRACT(EPOCH FROM (LEAST(STATEMENT_TIMESTAMP(), next_scan) - GREATEST(last_successful_scan, last_failed_scan))))
 			END AS elapsed_time
 		FROM hosts
 		WHERE public_key = $1
