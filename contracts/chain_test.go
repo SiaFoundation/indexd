@@ -126,6 +126,11 @@ func (ts testStore) addTestHost(t testing.TB, host hosts.Host) {
 	}
 	if err := ts.UpdateHostScan(host.PublicKey, host.Settings, loc, host.Usability.Usable(), time.Now()); err != nil {
 		t.Fatal(err)
+	} else if !host.Usability.Usable() {
+		// a single failed scan doesn't fail the uptime check
+		if _, err := ts.Exec(t.Context(), `UPDATE hosts SET recent_uptime = 0.5 WHERE public_key = $1`, sqlPublicKey(host.PublicKey)); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

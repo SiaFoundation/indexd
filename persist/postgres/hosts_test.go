@@ -557,9 +557,11 @@ func TestHostChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// fail scan to ensure we fail on uptime
+	// fail scan and lower the uptime to ensure we fail on uptime
 	err = db.UpdateHostScan(hk, proto4.HostSettings{}, geoip.Location{}, false, time.Now())
 	if err != nil {
+		t.Fatal(err)
+	} else if _, err := db.pool.Exec(t.Context(), `UPDATE hosts SET recent_uptime = .5`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -578,7 +580,7 @@ func TestHostChecks(t *testing.T) {
 	hs := h.Settings
 
 	// adjust recent uptime so we pass the check
-	if _, err := db.pool.Exec(t.Context(), `UPDATE hosts SET recent_uptime = .9`); err != nil {
+	if _, err := db.pool.Exec(t.Context(), `UPDATE hosts SET recent_uptime = .9, consecutive_failed_scans = 0`); err != nil {
 		t.Fatal(err)
 	}
 	assertCheckOK("Uptime")
@@ -1926,19 +1928,20 @@ func TestHostsRecentUptime(t *testing.T) {
 	hk := types.PublicKey{1}
 
 	// simulateScans simulates n scans that were either successful or failed
-	// depending on the up parameter, the scans are 24 hours apart
+	// depending on the up parameter, the scans are 24 hours apart and continue
+	// an ongoing uptime or downtime
 	simulateScans := func(up bool, n int) {
 		t.Helper()
 		if up {
 			for range n {
-				_, err1 := db.pool.Exec(t.Context(), `UPDATE hosts SET last_failed_scan = '0001-01-01 00:00:00+00'::timestamptz, last_successful_scan = NOW() - INTERVAL '24 hours'`)
+				_, err1 := db.pool.Exec(t.Context(), `UPDATE hosts SET consecutive_failed_scans = 0, last_failed_scan = '0001-01-01 00:00:00+00'::timestamptz, last_successful_scan = NOW() - INTERVAL '24 hours', next_scan = NOW()`)
 				if err := errors.Join(err1, db.UpdateHostScan(hk, newTestHostSettings(hk), geoip.Location{}, true, time.Time{})); err != nil {
 					t.Fatal(err)
 				}
 			}
 		} else {
 			for range n {
-				_, err1 := db.pool.Exec(t.Context(), `UPDATE hosts SET last_successful_scan = '0001-01-01 00:00:00+00'::timestamptz, last_failed_scan = NOW() - INTERVAL '24 hours'`)
+				_, err1 := db.pool.Exec(t.Context(), `UPDATE hosts SET consecutive_failed_scans = 1, last_successful_scan = '0001-01-01 00:00:00+00'::timestamptz, last_failed_scan = NOW() - INTERVAL '24 hours', next_scan = NOW()`)
 				if err := errors.Join(err1, db.UpdateHostScan(hk, proto4.HostSettings{}, geoip.Location{}, false, time.Time{})); err != nil {
 					t.Fatal(err)
 				}
@@ -1960,7 +1963,7 @@ func TestHostsRecentUptime(t *testing.T) {
 
 	// manually override the default uptime to .894, this very specific value
 	// gives us the uptime properties that are laid out in the spec. The recent
-	// uptime defaults to 0.9 to ensure hosts pass uptime checks by default.
+	// uptime defaults to 0.95 to ensure hosts pass uptime checks by default.
 	_, err := db.pool.Exec(t.Context(), `UPDATE hosts SET recent_uptime = .894`)
 	if err != nil {
 		t.Fatal(err)
@@ -2013,6 +2016,67 @@ func TestHostsRecentUptime(t *testing.T) {
 	}
 }
 
+// TestHostsRecentUptimeTransitions asserts the time after a successful scan
+// counts as uptime and the time after a failed scan counts as downtime.
+func TestHostsRecentUptimeTransitions(t *testing.T) {
+	log := zaptest.NewLogger(t)
+	db := initPostgres(t, log.Named("postgres"))
+	hk := db.addTestHost(t)
+
+	const initialUptime = 0.9
+	decay := math.Exp(-math.Ln2 * (24 * time.Hour).Seconds() / uptimeHalfLife)
+
+	scan := func(success bool) float64 {
+		t.Helper()
+		settings := proto4.HostSettings{}
+		if success {
+			settings = newTestHostSettings(hk)
+		}
+		// move the last scan 24 hours into the past
+		_, err1 := db.pool.Exec(t.Context(), `UPDATE hosts SET last_successful_scan = last_successful_scan - INTERVAL '24 hours', last_failed_scan = last_failed_scan - INTERVAL '24 hours'`)
+		if err := errors.Join(err1, db.UpdateHostScan(hk, settings, geoip.Location{}, success, time.Now())); err != nil {
+			t.Fatal(err)
+		}
+		h, err := db.Host(hk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h.RecentUptime
+	}
+	assertUptime := func(got, want float64) {
+		t.Helper()
+		if math.Abs(got-want) > 1e-6 {
+			t.Fatalf("expected recent uptime %v, got %v", want, got)
+		}
+	}
+
+	if err := db.UpdateHostScan(hk, newTestHostSettings(hk), geoip.Location{}, true, time.Now()); err != nil {
+		t.Fatal(err)
+	} else if _, err := db.pool.Exec(t.Context(), `UPDATE hosts SET recent_uptime = $1`, initialUptime); err != nil {
+		t.Fatal(err)
+	}
+
+	// the time since a successful scan counts as uptime, the time since a
+	// failed scan as downtime
+	want := 1 - decay + initialUptime*decay
+	assertUptime(scan(false), want)
+	want *= decay
+	assertUptime(scan(false), want)
+	want *= decay
+	assertUptime(scan(true), want)
+	want = 1 - decay + want*decay
+	assertUptime(scan(true), want)
+
+	// the time past the scheduled scan isn't counted
+	want = 1 - decay + want*decay
+	assertUptime(scan(false), want)
+	if _, err := db.pool.Exec(t.Context(), `UPDATE hosts SET last_successful_scan = last_successful_scan - INTERVAL '7 days', last_failed_scan = last_failed_scan - INTERVAL '7 days', next_scan = next_scan - INTERVAL '7 days'`); err != nil {
+		t.Fatal(err)
+	}
+	want *= decay
+	assertUptime(scan(true), want)
+}
+
 // TestUpdateHostScanConcurrent asserts that concurrent scan updates for the
 // same host are serialized, so the time elapsed since the previous scan only
 // decays the host's recent uptime once.
@@ -2020,10 +2084,11 @@ func TestUpdateHostScanConcurrent(t *testing.T) {
 	tests := []struct {
 		name          string
 		scanSucceeded bool
+		prevFailures  int
 		failedScans   int
 	}{
-		{name: "failed", scanSucceeded: false, failedScans: 2},
-		{name: "successful", scanSucceeded: true, failedScans: 0},
+		{name: "failed", scanSucceeded: false, prevFailures: 1, failedScans: 2},
+		{name: "successful", scanSucceeded: true, prevFailures: 0, failedScans: 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2036,9 +2101,9 @@ func TestUpdateHostScanConcurrent(t *testing.T) {
 			var prevScan time.Time
 			if err := db.pool.QueryRow(t.Context(), `
 				UPDATE hosts
-				SET recent_uptime = $1, last_failed_scan = NOW() - INTERVAL '24 hours'
-				WHERE public_key = $2
-				RETURNING last_failed_scan`, initialUptime, sqlPublicKey(hk)).Scan(&prevScan); err != nil {
+				SET recent_uptime = $1, consecutive_failed_scans = $2, last_failed_scan = NOW() - INTERVAL '24 hours', next_scan = NOW() + INTERVAL '1 hour'
+				WHERE public_key = $3
+				RETURNING last_failed_scan`, initialUptime, tt.prevFailures, sqlPublicKey(hk)).Scan(&prevScan); err != nil {
 				t.Fatal(err)
 			}
 
@@ -2114,8 +2179,8 @@ func TestUpdateHostScanConcurrent(t *testing.T) {
 				t.Fatalf("expected recent uptime %v, got %v", want, h.RecentUptime)
 			} else if lastScan.Before(releasedAt) {
 				t.Fatalf("expected scan time after %v, got %v", releasedAt, lastScan)
-			} else if h.ConsecutiveFailedScans != tt.failedScans {
-				t.Fatalf("expected %d consecutive failed scans, got %d", tt.failedScans, h.ConsecutiveFailedScans)
+			} else if h.ConsecutiveFailedScans != tt.prevFailures+tt.failedScans {
+				t.Fatalf("expected %d consecutive failed scans, got %d", tt.prevFailures+tt.failedScans, h.ConsecutiveFailedScans)
 			}
 
 			// assert both scans were counted

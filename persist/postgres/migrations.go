@@ -856,4 +856,8 @@ EXECUTE FUNCTION slabs_queue_republish();
 INSERT INTO slab_republish_queue (slab_digest) SELECT digest FROM slabs WHERE unrecoverable_reason IS NOT NULL;`)
 		return err
 	},
+	func(ctx context.Context, tx *txn, log *zap.Logger) error {
+		_, err := tx.Exec(ctx, `ALTER TABLE hosts ALTER COLUMN recent_uptime SET DEFAULT 0.95;`)
+		return err
+	},
 }

@@ -190,8 +190,8 @@ func TestCalculateNextScanTime(t *testing.T) {
 		consecScanFailures  int
 		interval            time.Duration
 		offsetHours         int
-		expBackoffHours     int
-		expBackoffHoursMax  int
+		backoff             time.Duration
+		backoffMax          time.Duration
 		expectedMinNextScan time.Time
 		expectedMaxNextScan time.Time
 	}{
@@ -210,31 +210,40 @@ func TestCalculateNextScanTime(t *testing.T) {
 			expectedMaxNextScan: now.Add(24 * time.Hour),
 		},
 		{
-			name:                "first exp backoff",
+			name:                "first failure",
 			success:             false,
 			consecScanFailures:  1,
-			expBackoffHours:     8,
-			expBackoffHoursMax:  128,
-			expectedMinNextScan: now.Add(8 * time.Hour),
-			expectedMaxNextScan: now.Add(8 * time.Hour),
+			backoff:             5 * time.Minute,
+			backoffMax:          96 * time.Hour,
+			expectedMinNextScan: now.Add(5 * time.Minute),
+			expectedMaxNextScan: now.Add(5 * time.Minute),
 		},
 		{
-			name:                "max exp backoff",
+			name:                "third failure",
 			success:             false,
-			consecScanFailures:  16,
-			expBackoffHours:     8,
-			expBackoffHoursMax:  128,
-			expectedMinNextScan: now.Add(128 * time.Hour),
-			expectedMaxNextScan: now.Add(128 * time.Hour),
+			consecScanFailures:  3,
+			backoff:             5 * time.Minute,
+			backoffMax:          96 * time.Hour,
+			expectedMinNextScan: now.Add(20 * time.Minute),
+			expectedMaxNextScan: now.Add(20 * time.Minute),
 		},
 		{
-			name:                "capped exp backoff",
+			name:                "max backoff",
 			success:             false,
-			consecScanFailures:  17,
-			expBackoffHours:     8,
-			expBackoffHoursMax:  128,
-			expectedMinNextScan: now.Add(128 * time.Hour),
-			expectedMaxNextScan: now.Add(128 * time.Hour),
+			consecScanFailures:  12,
+			backoff:             5 * time.Minute,
+			backoffMax:          96 * time.Hour,
+			expectedMinNextScan: now.Add(96 * time.Hour),
+			expectedMaxNextScan: now.Add(96 * time.Hour),
+		},
+		{
+			name:                "capped backoff",
+			success:             false,
+			consecScanFailures:  1000,
+			backoff:             5 * time.Minute,
+			backoffMax:          96 * time.Hour,
+			expectedMinNextScan: now.Add(96 * time.Hour),
+			expectedMaxNextScan: now.Add(96 * time.Hour),
 		},
 	}
 
@@ -247,8 +256,8 @@ func TestCalculateNextScanTime(t *testing.T) {
 					tt.consecScanFailures,
 					interval,
 					tt.offsetHours,
-					tt.expBackoffHours,
-					tt.expBackoffHoursMax,
+					tt.backoff,
+					tt.backoffMax,
 				)
 				if nextScan.Before(tt.expectedMinNextScan) || nextScan.After(tt.expectedMaxNextScan) {
 					t.Errorf("Expected next scan time between %v and %v, got %v", tt.expectedMinNextScan, tt.expectedMaxNextScan, nextScan)

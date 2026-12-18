@@ -631,7 +631,8 @@ WITH computed AS (
 			CASE
 				WHEN GREATEST(last_failed_scan, last_successful_scan) IS NULL
 				THEN 0
-				ELSE EXTRACT(EPOCH FROM (STATEMENT_TIMESTAMP() - GREATEST(last_successful_scan, last_failed_scan)))
+				-- time past the scheduled scan is our delay, not the host's
+				ELSE GREATEST(0, EXTRACT(EPOCH FROM (LEAST(STATEMENT_TIMESTAMP(), next_scan) - GREATEST(last_successful_scan, last_failed_scan))))
 			END AS elapsed_time
 		FROM hosts
 		WHERE public_key = $1
@@ -639,7 +640,9 @@ WITH computed AS (
 )
 UPDATE hosts
 SET
- 	recent_uptime = recent_uptime * decay_factor,
+	-- the time since a successful scan counts as uptime, the host might only
+	-- just have gone offline
+	recent_uptime = recent_uptime * decay_factor + CASE WHEN consecutive_failed_scans = 0 THEN 1 - decay_factor ELSE 0 END,
 	consecutive_failed_scans = consecutive_failed_scans + 1,
 	scans = scans + 1,
 	scans_failed = scans_failed + 1,
@@ -669,7 +672,8 @@ WITH computed AS (
 			CASE
 				WHEN GREATEST(last_failed_scan, last_successful_scan) IS NULL
 				THEN 0
-				ELSE EXTRACT(EPOCH FROM (STATEMENT_TIMESTAMP() - GREATEST(last_successful_scan, last_failed_scan)))
+				-- time past the scheduled scan is our delay, not the host's
+				ELSE GREATEST(0, EXTRACT(EPOCH FROM (LEAST(STATEMENT_TIMESTAMP(), next_scan) - GREATEST(last_successful_scan, last_failed_scan))))
 			END AS elapsed_time
 		FROM hosts
 		WHERE public_key = $1
@@ -677,7 +681,8 @@ WITH computed AS (
 )
 UPDATE hosts
 SET
-	recent_uptime = 1 * (1 - decay_factor) + recent_uptime * decay_factor,
+	-- the time since a failed scan counts as downtime
+	recent_uptime = recent_uptime * decay_factor + CASE WHEN consecutive_failed_scans = 0 THEN 1 - decay_factor ELSE 0 END,
 	consecutive_failed_scans = 0,
 	scans = scans + 1,
 	last_successful_scan = STATEMENT_TIMESTAMP(),
