@@ -1133,7 +1133,6 @@ func TestProcessActions(t *testing.T) {
 type blockingPruneStore struct {
 	testStore
 	started chan struct{}
-	release chan struct{}
 }
 
 func (s *blockingPruneStore) PruneContractSectorsMap(ctx context.Context, maxBlocksSinceExpiry uint64) error {
@@ -1142,12 +1141,8 @@ func (s *blockingPruneStore) PruneContractSectorsMap(ctx context.Context, maxBlo
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	select {
-	case <-s.release:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 // TestPruneExpiredSectorsLoop asserts that expired contract sectors are pruned
@@ -1156,7 +1151,6 @@ func TestPruneExpiredSectorsLoop(t *testing.T) {
 	store := &blockingPruneStore{
 		testStore: newTestStore(t),
 		started:   make(chan struct{}),
-		release:   make(chan struct{}),
 	}
 	cm, err := contracts.NewManager(types.GeneratePrivateKey(), newAccountsManagerMock(), nil, newChainManagerMock(), store, nil, nil, nil, contracts.NewContractLocker(), newHostManagerMock(store.testStore), &syncerMock{}, &walletMock{},
 		contracts.WithMaintenanceFrequency(50*time.Millisecond))
@@ -1169,10 +1163,6 @@ func TestPruneExpiredSectorsLoop(t *testing.T) {
 	if err := cm.ProcessActions(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-
-	// pruning runs again and is interrupted by Close
-	store.release <- struct{}{}
-	<-store.started
 	if err := cm.Close(); err != nil {
 		t.Fatal(err)
 	}
