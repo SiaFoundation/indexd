@@ -11,7 +11,7 @@ require (
 	github.com/oschwald/geoip2-golang v1.13.0
 	github.com/shopspring/decimal v1.6.0
 	go.sia.tech/core v0.22.2
-	go.sia.tech/coreutils v0.25.7
+	go.sia.tech/coreutils v0.25.8
 	go.sia.tech/jape v0.14.5
 	go.sia.tech/mux v1.6.0
 	go.sia.tech/web/indexd v0.20.0
