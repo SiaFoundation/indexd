@@ -14,6 +14,8 @@ import (
 // A ChainManager provides access to the current consensus state
 // and mempool.
 type ChainManager interface {
+	BestIndex(height uint64) (types.ChainIndex, bool)
+	State(id types.BlockID) (consensus.State, bool)
 	TipState() consensus.State
 	// V2TransactionSet returns the full transaction set and basis necessary
 	// for broadcasting a transaction. The transaction will be updated if

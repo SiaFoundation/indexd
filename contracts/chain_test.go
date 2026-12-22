@@ -615,8 +615,16 @@ func (cm *chainManagerMock) AddV2PoolTransactions(basis types.ChainIndex, txns [
 	return false, nil
 }
 
+func (cm *chainManagerMock) BestIndex(height uint64) (types.ChainIndex, bool) {
+	return types.ChainIndex{}, false
+}
+
 func (cm *chainManagerMock) Block(id types.BlockID) (types.Block, bool) {
 	return types.Block{Timestamp: time.Now()}, true
+}
+
+func (cm *chainManagerMock) State(id types.BlockID) (consensus.State, bool) {
+	return consensus.State{}, false
 }
 
 func (cm *chainManagerMock) TipState() consensus.State {
