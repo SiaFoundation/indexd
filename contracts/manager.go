@@ -79,7 +79,9 @@ type (
 	// ChainManager is the minimal interface of ChainManager functionality the
 	// ContractManager requires.
 	ChainManager interface {
+		BestIndex(height uint64) (types.ChainIndex, bool)
 		Block(id types.BlockID) (types.Block, bool)
+		State(id types.BlockID) (consensus.State, bool)
 		TipState() consensus.State
 		V2TransactionSet(basis types.ChainIndex, txn types.V2Transaction) (types.ChainIndex, []types.V2Transaction, error)
 	}

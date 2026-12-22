@@ -54,8 +54,16 @@ func (h *funderHostClientMock) ReplenishPools(_ context.Context, _ rhp.ContractS
 
 type mockChainManager struct{}
 
+func (cm *mockChainManager) BestIndex(height uint64) (types.ChainIndex, bool) {
+	return types.ChainIndex{}, false
+}
+
 func (cm *mockChainManager) Block(id types.BlockID) (types.Block, bool) {
 	return types.Block{}, false
+}
+
+func (cm *mockChainManager) State(id types.BlockID) (consensus.State, bool) {
+	return consensus.State{}, false
 }
 
 func (cm *mockChainManager) TipState() consensus.State {
