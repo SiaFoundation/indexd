@@ -49,11 +49,11 @@ const (
 	// cached
 	onlineCheckInterval = 30 * time.Second
 
-	scanThreads                    = 50
-	scanTimeout                    = time.Minute
-	scanIntervalOffsetHours        = 6
-	scanExponentialBackoffHours    = 8
-	scanExponentialBackoffMaxHours = 128
+	scanThreads             = 50
+	scanTimeout             = time.Minute
+	scanIntervalOffsetHours = 6
+	scanFailureBackoff      = 5 * time.Minute
+	scanFailureBackoffMax   = 96 * time.Hour
 )
 
 var (
@@ -559,8 +559,8 @@ func (m *HostManager) ScanHost(ctx context.Context, hk types.PublicKey) (Host, e
 		consecutiveFailures,
 		m.scanInterval,
 		scanIntervalOffsetHours,
-		scanExponentialBackoffHours,
-		scanExponentialBackoffMaxHours,
+		scanFailureBackoff,
+		scanFailureBackoffMax,
 	)
 
 	err = m.store.UpdateHostScan(hk, settings, loc, success, nextScan)
@@ -814,7 +814,7 @@ func fetchSettings(ctx context.Context, scanner Scanner, hk types.PublicKey, add
 
 // calculateNextScanTime calculates the time of the next scan based on the given
 // parameters.
-func calculateNextScanTime(lastScan time.Time, success bool, consecScanFailures int, interval time.Duration, offsetHours, expBackoffHours, expBackoffHoursMax int) time.Time {
+func calculateNextScanTime(lastScan time.Time, success bool, consecScanFailures int, interval time.Duration, offsetHours int, backoff, backoffMax time.Duration) time.Time {
 	// sanity check input
 	if interval == 0 {
 		panic("interval can not be zero")
@@ -829,8 +829,11 @@ func calculateNextScanTime(lastScan time.Time, success bool, consecScanFailures 
 		return lastScan.Add(interval).Add(randomOffset)
 	}
 
-	expBackoff := time.Duration(min(expBackoffHours*consecScanFailures, expBackoffHoursMax)) * time.Hour
-	return lastScan.Add(expBackoff)
+	// rescan quickly after the first failure, then double the backoff
+	for i := 1; i < consecScanFailures && backoff < backoffMax; i++ {
+		backoff *= 2
+	}
+	return lastScan.Add(min(backoff, backoffMax))
 }
 
 // resolveHost uses the given resolver to resolve the given list of host
