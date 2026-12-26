@@ -860,6 +860,36 @@ ALTER TABLE space_objects ALTER COLUMN account_key SET NOT NULL;`); err != nil {
 	}
 }
 
+// TestMigrationAddsLostRevisionUsage asserts the usage of existing hosts is
+// preserved and none of it is attributed to lost revisions.
+func TestMigrationAddsLostRevisionUsage(t *testing.T) {
+	ctx := context.Background()
+	const previousVersion = 36 // last schema without the lost revisions usage
+	hk := types.PublicKey{1}
+	store := initV1Database(t, connectionInfoFromEnv(), "", func(pool *pgxpool.Pool) {
+		old := &Store{pool: pool, log: zaptest.NewLogger(t)}
+		if err := old.upgradeDatabase(1, previousVersion); err != nil {
+			t.Fatal(err)
+		} else if _, err := pool.Exec(ctx, `
+			INSERT INTO hosts (public_key, last_announcement, usage_account_funding, usage_total_spent)
+			VALUES ($1, NOW(), 3, 10)`, sqlPublicKey(hk)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	defer store.Close()
+
+	host, err := store.Host(hk)
+	if err != nil {
+		t.Fatal(err)
+	} else if !host.AccountFunding.Equals(types.NewCurrency64(3)) {
+		t.Fatalf("expected account funding 3, got %v", host.AccountFunding)
+	} else if !host.TotalSpent.Equals(types.NewCurrency64(10)) {
+		t.Fatalf("expected total spent 10, got %v", host.TotalSpent)
+	} else if !host.LostRevisionSpending.IsZero() {
+		t.Fatalf("expected no lost revision spending, got %v", host.LostRevisionSpending)
+	}
+}
+
 func TestMigrationConsistency(t *testing.T) {
 	// prepare 2 databases
 	ci := connectionInfoFromEnv()

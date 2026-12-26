@@ -1361,7 +1361,11 @@ components:
         totalSpent:
           allOf:
             - $ref: "#/components/schemas/Currency"
-            - description: The total amount spent on this host, including account funding
+            - description: The total amount spent on this host, including account funding and lost revision spending
+        lostRevisionSpending:
+          allOf:
+            - $ref: "#/components/schemas/Currency"
+            - description: The amount spent on this host in revisions the indexer lost track of, discovered when syncing a contract's revision with the host
         stuckSince:
           type: string
           format: date-time
@@ -1745,6 +1749,10 @@ components:
             allOf:
               - $ref: "#/components/schemas/Currency"
               - description: Total amount spent on this host
+          lostRevisionUsage:
+            allOf:
+              - $ref: "#/components/schemas/Currency"
+              - description: Amount spent on this host in revisions the indexer lost track of, included in the total usage
           protocolVersion:
             allOf:
               - $ref: "#/components/schemas/SemVer"

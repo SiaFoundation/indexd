@@ -154,11 +154,13 @@ func TestWithRevisionContractFields(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.err != "" {
-				if stored.Revision != original || hostAfter.TotalSpent != hostBefore.TotalSpent {
+				if stored.Revision != original || hostAfter.TotalSpent != hostBefore.TotalSpent || hostAfter.LostRevisionSpending != hostBefore.LostRevisionSpending {
 					t.Fatal("invalid revision changed the stored contract or spending")
 				}
 			} else if stored.Revision != updated || hostAfter.TotalSpent != hostBefore.TotalSpent.Add(types.Siacoins(1)) {
 				t.Fatal("expected synced revision and spending to be persisted")
+			} else if expected := hostBefore.LostRevisionSpending.Add(types.Siacoins(1)); hostAfter.LostRevisionSpending != expected {
+				t.Fatalf("expected lost revision spending to be %v, got %v", expected, hostAfter.LostRevisionSpending)
 			}
 			if contract, err := store.Contract(fcid); err != nil {
 				t.Fatal(err)

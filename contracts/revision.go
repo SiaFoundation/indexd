@@ -61,6 +61,7 @@ type (
 	RevisionStore interface {
 		ContractRevision(contractID types.FileContractID) (rhp.ContractRevision, bool, error)
 		UpdateContractRevision(contract rhp.ContractRevision, usage proto.Usage) error
+		SyncContractRevision(contract rhp.ContractRevision, lostSpending types.Currency) error
 		MarkContractBad(contractID types.FileContractID) error
 	}
 
@@ -142,18 +143,17 @@ func (rm *RevisionManager) syncRevision(ctx context.Context, contractID types.Fi
 		return types.V2FileContract{}, false, err
 	}
 
-	// attribute a lower remaining allowance to the usage, note: we don't know
-	// what it was spent on, we track it as storage so it comes up in total
-	// spending but not in account funding
-	var usage proto.Usage
+	// a lower remaining allowance means we lost one or more revisions, we don't
+	// know what the allowance was spent on so we track it separately
+	var lostSpending types.Currency
 	if resp.Contract.RemainingAllowance().Cmp(revision.RemainingAllowance()) < 0 {
-		usage.Storage = revision.RemainingAllowance().Sub(resp.Contract.RemainingAllowance())
+		lostSpending = revision.RemainingAllowance().Sub(resp.Contract.RemainingAllowance())
 	}
 
 	// update latest revision, the host might not be ahead of us
 	if resp.Contract.RevisionNumber > revision.RevisionNumber {
 		contract := rhp.ContractRevision{ID: contractID, Revision: resp.Contract}
-		if err := rm.store.UpdateContractRevision(contract, usage); err != nil {
+		if err := rm.store.SyncContractRevision(contract, lostSpending); err != nil {
 			return types.V2FileContract{}, false, fmt.Errorf("failed to update contract revision: %w", err)
 		}
 	}

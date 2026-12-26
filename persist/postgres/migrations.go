@@ -856,4 +856,10 @@ EXECUTE FUNCTION slabs_queue_republish();
 INSERT INTO slab_republish_queue (slab_digest) SELECT digest FROM slabs WHERE unrecoverable_reason IS NOT NULL;`)
 		return err
 	},
+	func(ctx context.Context, tx *txn, log *zap.Logger) error {
+		// Past spending found when syncing revisions can't be told apart from
+		// other spending, so it's only included in the total.
+		_, err := tx.Exec(ctx, `ALTER TABLE hosts ADD COLUMN usage_lost_revisions NUMERIC(50,0) NOT NULL DEFAULT 0`)
+		return err
+	},
 }

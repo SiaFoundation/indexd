@@ -185,7 +185,7 @@ WITH `+sqlGlobalsCTE+`, hosts AS (
 	SELECT
 		id, hosts.public_key, last_announcement, hb.public_key IS NOT NULL AS blocked, hb.reasons,
 		lost_sectors, unpinned_sectors,
-		last_failed_scan, last_successful_scan, next_scan, consecutive_failed_scans, recent_uptime, usage_account_funding, usage_total_spent,
+		last_failed_scan, last_successful_scan, next_scan, consecutive_failed_scans, recent_uptime, usage_account_funding, usage_total_spent, usage_lost_revisions,
 		country_code, location,
 		settings_protocol_version, settings_release, settings_wallet_address,
 		settings_accepting_contracts, settings_max_collateral, settings_max_contract_duration,
@@ -249,7 +249,7 @@ WITH `+sqlGlobalsCTE+`, hosts AS (
 	SELECT
 		id, hosts.public_key, last_announcement, hb.public_key IS NOT NULL AS blocked, hb.reasons,
 		lost_sectors, unpinned_sectors,
-		last_failed_scan, last_successful_scan, next_scan, consecutive_failed_scans, recent_uptime, usage_account_funding, usage_total_spent,
+		last_failed_scan, last_successful_scan, next_scan, consecutive_failed_scans, recent_uptime, usage_account_funding, usage_total_spent, usage_lost_revisions,
 		country_code, location,
 		settings_protocol_version, settings_release, settings_wallet_address,
 		settings_accepting_contracts, settings_max_collateral, settings_max_contract_duration,
@@ -920,6 +920,7 @@ func scanHost(s scanner) (dbHost, error) {
 		&host.RecentUptime,
 		(*sqlCurrency)(&host.AccountFunding),
 		(*sqlCurrency)(&host.TotalSpent),
+		(*sqlCurrency)(&host.LostRevisionSpending),
 		&host.CountryCode,
 		&point,
 		(*sqlProtocolVersion)(&host.Settings.ProtocolVersion),

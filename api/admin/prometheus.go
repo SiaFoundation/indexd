@@ -203,6 +203,11 @@ func hostStatsMetrics(h hosts.HostStats) []prometheus.Metric {
 			Value:  h.TotalUsage.Siacoins(),
 		},
 		{
+			Name:   "indexd_host_lost_revision_usage",
+			Labels: labels,
+			Value:  h.LostRevisionUsage.Siacoins(),
+		},
+		{
 			Name:   "indexd_host_locked_allowance",
 			Labels: labels,
 			Value:  h.LockedAllowance.Siacoins(),

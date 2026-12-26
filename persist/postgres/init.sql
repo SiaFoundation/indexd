@@ -84,6 +84,7 @@ CREATE TABLE hosts (
 
     usage_account_funding NUMERIC(50,0) NOT NULL DEFAULT 0,
     usage_total_spent NUMERIC(50,0) NOT NULL DEFAULT 0,
+    usage_lost_revisions NUMERIC(50,0) NOT NULL DEFAULT 0, -- unknown spending found when syncing revisions, included in total
 
     settings_protocol_version BYTEA NOT NULL DEFAULT '\x000000'::bytea CHECK (LENGTH(settings_protocol_version) = 3),
     settings_release TEXT NOT NULL DEFAULT '',
