@@ -125,27 +125,33 @@ func (s *Store) ContractsStats() (resp contracts.Stats, _ error) {
 
 // UpdateContractRevision updates the contract revision in the database.
 func (s *Store) UpdateContractRevision(contract rhp.ContractRevision, usage proto.Usage) error {
-	update := contract.Revision
 	return s.transaction(func(ctx context.Context, tx *txn) error {
-		var existingRevisionNumber uint64
-		err := tx.QueryRow(ctx, `SELECT revision_number FROM contracts WHERE contract_id = $1 FOR UPDATE`, sqlHash256(contract.ID)).Scan(&existingRevisionNumber)
-		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("contract %q: %w", contract.ID, contracts.ErrNotFound)
-		} else if err != nil {
-			return fmt.Errorf("failed to fetch contract revision: %w", err)
-		} else if existingRevisionNumber >= update.RevisionNumber {
-			return fmt.Errorf("failed to update contract revision, the updated revision number %d is not strictly higher than the existing revision number %d", update.RevisionNumber, existingRevisionNumber)
+		if err := updateContractRevision(ctx, tx, contract); err != nil {
+			return err
 		}
-
-		query := `UPDATE contracts SET raw_revision = $1, revision_number = $2, capacity = $3, size = $4, remaining_allowance = $5, used_collateral = $6 WHERE contract_id = $7`
-		res, err := tx.Exec(ctx, query, sqlFileContract(update), update.RevisionNumber, update.Capacity, update.Filesize, sqlCurrency(update.RenterOutput.Value), sqlCurrency(contract.Revision.RiskedCollateral()), sqlHash256(contract.ID))
-		if err != nil {
-			return fmt.Errorf("failed to update contract revision: %w", err)
-		} else if res.RowsAffected() != 1 {
-			return fmt.Errorf("contract %q: %w", contract.ID, contracts.ErrNotFound)
-		}
-
 		return updateHostUsage(ctx, tx, contract.Revision.HostPublicKey, usage)
+	})
+}
+
+// SyncContractRevision updates the contract revision in the database to a
+// revision fetched from the host. The lost spending is the allowance that was
+// spent in revisions we don't know about, it counts towards the host's total
+// spending.
+func (s *Store) SyncContractRevision(contract rhp.ContractRevision, lostSpending types.Currency) error {
+	return s.transaction(func(ctx context.Context, tx *txn) error {
+		if err := updateContractRevision(ctx, tx, contract); err != nil {
+			return err
+		}
+
+		hostKey := contract.Revision.HostPublicKey
+		query := `UPDATE hosts SET usage_lost_revisions = usage_lost_revisions + $1, usage_total_spent = usage_total_spent + $1 WHERE public_key = $2`
+		res, err := tx.Exec(ctx, query, sqlCurrency(lostSpending), sqlPublicKey(hostKey))
+		if err != nil {
+			return fmt.Errorf("failed to update host usage: %w", err)
+		} else if res.RowsAffected() != 1 {
+			return fmt.Errorf("host %q: %w", hostKey, hosts.ErrNotFound)
+		}
+		return nil
 	})
 }
 
@@ -1121,6 +1127,28 @@ func scanContractElement(row scanner) (types.V2FileContractElement, error) {
 	var fce types.V2FileContractElement
 	err := row.Scan((*sqlHash256)(&fce.ID), (*sqlFileContract)(&fce.V2FileContract), &fce.StateElement.LeafIndex, (*sqlMerkleProof)(&fce.StateElement.MerkleProof))
 	return fce, err
+}
+
+func updateContractRevision(ctx context.Context, tx *txn, contract rhp.ContractRevision) error {
+	update := contract.Revision
+	var existingRevisionNumber uint64
+	err := tx.QueryRow(ctx, `SELECT revision_number FROM contracts WHERE contract_id = $1 FOR UPDATE`, sqlHash256(contract.ID)).Scan(&existingRevisionNumber)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("contract %q: %w", contract.ID, contracts.ErrNotFound)
+	} else if err != nil {
+		return fmt.Errorf("failed to fetch contract revision: %w", err)
+	} else if existingRevisionNumber >= update.RevisionNumber {
+		return fmt.Errorf("failed to update contract revision, the updated revision number %d is not strictly higher than the existing revision number %d", update.RevisionNumber, existingRevisionNumber)
+	}
+
+	query := `UPDATE contracts SET raw_revision = $1, revision_number = $2, capacity = $3, size = $4, remaining_allowance = $5, used_collateral = $6 WHERE contract_id = $7`
+	res, err := tx.Exec(ctx, query, sqlFileContract(update), update.RevisionNumber, update.Capacity, update.Filesize, sqlCurrency(update.RenterOutput.Value), sqlCurrency(contract.Revision.RiskedCollateral()), sqlHash256(contract.ID))
+	if err != nil {
+		return fmt.Errorf("failed to update contract revision: %w", err)
+	} else if res.RowsAffected() != 1 {
+		return fmt.Errorf("contract %q: %w", contract.ID, contracts.ErrNotFound)
+	}
+	return nil
 }
 
 func updateHostUsage(ctx context.Context, tx *txn, hostKey types.PublicKey, usage proto.Usage) error {

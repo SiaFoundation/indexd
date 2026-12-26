@@ -966,6 +966,11 @@ func TestHostStats(t *testing.T) {
 	updateUsageTotalSpent(hk2, types.NewCurrency64(20))
 	// hk3 remains at 0
 
+	// 5 of the 10 spent on hk1 was found when syncing a revision
+	if _, err := store.pool.Exec(t.Context(), "UPDATE hosts SET usage_lost_revisions = 5 WHERE public_key = $1", sqlPublicKey(hk1)); err != nil {
+		t.Fatal(err)
+	}
+
 	testRevision := newTestRevision(types.PublicKey{})
 
 	// assert updated stats
@@ -987,6 +992,9 @@ func TestHostStats(t *testing.T) {
 		t.Fatalf("expected first host to have locked %v and remaining %v, got locked %v and remaining %v", types.Siacoins(20), types.Siacoins(15), stats[0].LockedAllowance, stats[0].RemainingAllowance)
 	} else if !stats[1].LockedAllowance.Equals(types.Siacoins(10)) || !stats[1].RemainingAllowance.Equals(types.Siacoins(4)) {
 		t.Fatalf("expected second host to have locked %v and remaining %v, got locked %v and remaining %v", types.Siacoins(10), types.Siacoins(4), stats[1].LockedAllowance, stats[1].RemainingAllowance)
+	}
+	if !stats[0].LostRevisionUsage.IsZero() || !stats[1].LostRevisionUsage.Equals(types.NewCurrency64(5)) {
+		t.Fatalf("expected lost revision usage 0 and 5, got %v and %v", stats[0].LostRevisionUsage, stats[1].LostRevisionUsage)
 	}
 	if stats[0].Blocked || stats[1].Blocked {
 		t.Fatal("expected both hosts to be unblocked")

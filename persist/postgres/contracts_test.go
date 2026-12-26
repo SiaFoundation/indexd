@@ -2092,6 +2092,75 @@ func TestUpdateContractRevision(t *testing.T) {
 	}
 }
 
+func TestSyncContractRevision(t *testing.T) {
+	store := initPostgres(t, zaptest.NewLogger(t).Named("postgres"))
+
+	hk := store.addTestHost(t)
+	contractID := store.addTestContract(t, hk)
+
+	assertUsage := func(funding, total, lost types.Currency) {
+		t.Helper()
+		single, err := store.Host(hk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, err := store.Hosts(0, 10)
+		if err != nil {
+			t.Fatal(err)
+		} else if len(list) != 1 {
+			t.Fatalf("expected 1 host, got %d", len(list))
+		}
+		for _, host := range []hosts.Host{single, list[0]} {
+			if host.AccountFunding != funding || host.TotalSpent != total || host.LostRevisionSpending != lost {
+				t.Fatalf("expected usage (%v, %v, %v), got (%v, %v, %v)", funding, total, lost, host.AccountFunding, host.TotalSpent, host.LostRevisionSpending)
+			}
+		}
+	}
+
+	// known usage is not tracked as lost
+	contract, _, err := store.ContractRevision(contractID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract.Revision.RevisionNumber++
+	if err := store.UpdateContractRevision(contract, proto.Usage{AccountFunding: types.Siacoins(1), Storage: types.Siacoins(2)}); err != nil {
+		t.Fatal(err)
+	}
+	assertUsage(types.Siacoins(1), types.Siacoins(3), types.ZeroCurrency)
+
+	// lost spending is tracked separately and included in the total
+	contract.Revision.RevisionNumber++
+	if err := store.SyncContractRevision(contract, types.Siacoins(4)); err != nil {
+		t.Fatal(err)
+	} else if stored, _, err := store.ContractRevision(contractID); err != nil {
+		t.Fatal(err)
+	} else if stored != contract {
+		t.Fatalf("expected revision to be %v, got %v", contract, stored)
+	}
+	assertUsage(types.Siacoins(1), types.Siacoins(7), types.Siacoins(4))
+
+	// lost spending accumulates
+	contract.Revision.RevisionNumber++
+	if err := store.SyncContractRevision(contract, types.Siacoins(5)); err != nil {
+		t.Fatal(err)
+	}
+	assertUsage(types.Siacoins(1), types.Siacoins(12), types.Siacoins(9))
+
+	// failed updates don't change the usage
+	if err := store.SyncContractRevision(contract, types.Siacoins(1)); err == nil || !strings.Contains(err.Error(), "is not strictly higher than the existing revision number") {
+		t.Fatalf("expected revision number error, got %v", err)
+	} else if err := store.SyncContractRevision(rhp.ContractRevision{Revision: newTestRevision(hk)}, types.Siacoins(1)); !errors.Is(err, contracts.ErrNotFound) {
+		t.Fatalf("expected [contracts.ErrNotFound], got %v", err)
+	}
+	unknownHost := contract
+	unknownHost.Revision.RevisionNumber++
+	unknownHost.Revision.HostPublicKey = types.PublicKey{}
+	if err := store.SyncContractRevision(unknownHost, types.Siacoins(1)); !errors.Is(err, hosts.ErrNotFound) {
+		t.Fatalf("expected [hosts.ErrNotFound], got %v", err)
+	}
+	assertUsage(types.Siacoins(1), types.Siacoins(12), types.Siacoins(9))
+}
+
 func TestUpdateContractRenewedTo(t *testing.T) {
 	store := initPostgres(t, zaptest.NewLogger(t).Named("postgres"))
 

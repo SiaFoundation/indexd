@@ -242,6 +242,10 @@ func TestWithRevision(t *testing.T) {
 	}
 	if !host.TotalSpent.Equals(remaining.Value) {
 		t.Fatalf("expected funds spent to be updated, got: %v, expected: %v", host.TotalSpent, remaining.Value)
+	} else if !host.LostRevisionSpending.Equals(remaining.Value) {
+		t.Fatalf("expected lost revision spending to be updated, got: %v, expected: %v", host.LostRevisionSpending, remaining.Value)
+	} else if !host.AccountFunding.IsZero() {
+		t.Fatalf("expected account funding to remain zero, got: %v", host.AccountFunding)
 	}
 
 	// assert withRevision returns an error if it turns out the contract was renewed
@@ -315,6 +319,8 @@ func TestWithRevision(t *testing.T) {
 	}
 	if !hostAfter.TotalSpent.Equals(hostBefore.TotalSpent.Add(types.NewCurrency64(1))) {
 		t.Fatalf("expected funds spent to be updated, got: %v", hostAfter.TotalSpent)
+	} else if !hostAfter.LostRevisionSpending.Equals(hostBefore.LostRevisionSpending) {
+		t.Fatalf("expected lost revision spending to remain the same, got: %v, expected: %v", hostAfter.LostRevisionSpending, hostBefore.LostRevisionSpending)
 	}
 
 	// assert a revision rejected by the client is neither persisted nor used

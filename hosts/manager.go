@@ -147,6 +147,7 @@ type (
 		LostSectors         int64                  `json:"lostSectors"`
 		UnpinnedSectors     int64                  `json:"unpinnedSectors"`
 		TotalUsage          types.Currency         `json:"totalUsage"`
+		LostRevisionUsage   types.Currency         `json:"lostRevisionUsage"`
 		ProtocolVersion     proto4.ProtocolVersion `json:"protocolVersion"`
 		Release             string                 `json:"release"`
 		Scans               int64                  `json:"scans"`

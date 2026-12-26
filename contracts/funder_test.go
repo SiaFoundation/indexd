@@ -97,6 +97,10 @@ func (s *mockStore) UpdateContractRevision(contract rhp.ContractRevision, usage 
 	return nil
 }
 
+func (s *mockStore) SyncContractRevision(contract rhp.ContractRevision, lostSpending types.Currency) error {
+	return nil
+}
+
 func (s *mockStore) MarkContractBad(contractID types.FileContractID) error {
 	return nil
 }

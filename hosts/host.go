@@ -134,6 +134,7 @@ type (
 		UnpinnedSectors        uint64              `json:"unpinnedSectors"`
 		AccountFunding         types.Currency      `json:"accountFunding"`
 		TotalSpent             types.Currency      `json:"totalSpent"`
+		LostRevisionSpending   types.Currency      `json:"lostRevisionSpending"`
 		StuckSince             time.Time           `json:"stuckSince,omitempty"`
 	}
 )
